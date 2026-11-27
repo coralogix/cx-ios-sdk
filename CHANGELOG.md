@@ -8,10 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
-## [Unreleased]
+## [2.26.0] - 2026-11-30
 
 ### Added
-- `shouldInstrumentNetworkRequest` option: return `false` for a `URLSession` request to leave it uninstrumented, with no network event and no `traceparent` header. Use it to skip the internal request a custom `URLProtocol` makes, which is otherwise reported as a second network event.
+- `shouldInstrumentNetworkRequest` option: return `false` for a `URLSession` request to leave it uninstrumented, such as the internal request a custom `URLProtocol` makes.
 
 ## [2.25.2] - 2026-11-30
 
