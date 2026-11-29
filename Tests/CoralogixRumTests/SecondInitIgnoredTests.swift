@@ -560,7 +560,7 @@ extension SecondInitIgnoredTests {
             new.shutdown()
             CoralogixRum.isInitialized = false
         }
-        print("[CX-71257 S1] free race end states: live \(counts.live), off \(counts.off)")
+        print("[second-init race] free race end states: live \(counts.live), off \(counts.off)")
     }
 
     /// GUARD (passes now). Through the public API a shutdown cannot overlap its own instance's init (the host has the
@@ -646,7 +646,7 @@ extension SecondInitIgnoredTests {
             rums.reversed().forEach { $0.shutdown() }
             CoralogixRum.isInitialized = false
         }
-        print("[CX-71257 S1] worst init/shutdown race wait: \(String(format: "%.3f", worst)) s")
+        print("[second-init race] worst init/shutdown race wait: \(String(format: "%.3f", worst)) s")
     }
 }
 
@@ -750,7 +750,7 @@ private final class SpanEndGate: SpanProcessor, @unchecked Sendable {
 
     init() {
         provider.addSpanProcessor(self)
-        span = provider.get(instrumentationName: "cx-71257-gate").spanBuilder(spanName: "cx-71257-gate").startSpan()
+        span = provider.get(instrumentationName: "second-init-gate").spanBuilder(spanName: "second-init-gate").startSpan()
     }
 
     func open() { released.signal() }
@@ -759,7 +759,7 @@ private final class SpanEndGate: SpanProcessor, @unchecked Sendable {
     var isEndRequired: Bool { true }
     func onStart(parentContext: SpanContext?, span: any ReadableSpan) {}
     func onEnd(span: any ReadableSpan) {
-        guard span.name == "cx-71257-gate" else { return }
+        guard span.name == "second-init-gate" else { return }
         entered.set()
         _ = released.wait(timeout: .now() + 10) // bounded, so a failed round cannot hang the suite
     }
