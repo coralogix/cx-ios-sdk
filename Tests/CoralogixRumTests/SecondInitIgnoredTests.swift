@@ -680,24 +680,34 @@ extension SecondInitIgnoredTests {
     /// A shutdown still waiting on pending sends when the next SDK has started must not wipe the view
     /// number the next SDK saved.
     func testLateShutdown_keepsTheNextSdksSavedViewNumber() throws {
+        let keychain = LockedKeychain() // the simulator test host has no real keychain; both SDKs share this one
         let old = start(Self.options(application: "Old", swizzling: false))
+        Self.useViewManager(ViewManager(keyChain: keychain), in: old)
         let stall = ShutdownStall()
         try XCTUnwrap(old.tracerProviderSdk).addSpanProcessor(stall)
         let shutdownDone = Flag()
         DispatchQueue.global(qos: .userInitiated).async { old.shutdown(); shutdownDone.set() }
         XCTAssertTrue(waitUntil { stall.entered.isSet }, "fixture: the shutdown is waiting on pending sends")
+        _ = old.viewManager.getViewNumber() // lets a reset the shutdown already queued run first
 
         let new = start(Self.options(application: "New", swizzling: false))
+        Self.useViewManager(ViewManager(keyChain: keychain), in: new)
         new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Home"))
         new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Cart"))
         XCTAssertEqual(new.viewManager.getViewNumber(), 1, "fixture: the new SDK is on its second view")
+        XCTAssertEqual(keychain.readStringFromKeychain(service: Keys.service.rawValue, key: Keys.storedViewNumber.rawValue),
+                       "1", "fixture: the new SDK saved its view number")
         stall.open()
         XCTAssertTrue(waitUntil(timeout: 10) { shutdownDone.isSet }, "the shutdown finishes")
-        _ = old.viewManager.getViewNumber() // lets the old view manager's queued reset run
+        _ = old.viewManager.getViewNumber() // lets anything the late part queued run
 
-        let saved = KeychainManager().readStringFromKeychain(service: Keys.service.rawValue,
-                                                            key: Keys.storedViewNumber.rawValue)
+        let saved = keychain.readStringFromKeychain(service: Keys.service.rawValue, key: Keys.storedViewNumber.rawValue)
         XCTAssertEqual(saved, "1", "the old SDK's late shutdown wiped the new SDK's saved view number")
+    }
+
+    private static func useViewManager(_ viewManager: ViewManager, in rum: CoralogixRum) {
+        rum.viewManager = viewManager
+        rum.coralogixExporter?.update(view: viewManager)
     }
 }
 
@@ -743,6 +753,21 @@ private final class SpanEndGate: SpanProcessor, @unchecked Sendable {
     }
     func shutdown(explicitTimeout: TimeInterval?) {}
     func forceFlush(timeout: TimeInterval?) {}
+}
+
+/// A keychain in memory, safe from any thread.
+private final class LockedKeychain: KeyChainProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+    func readStringFromKeychain(service: String, key: String) -> String? {
+        lock.lock(); defer { lock.unlock() }; return storage[key]
+    }
+    func writeStringToKeychain(service: String, key: String, value: String) {
+        lock.lock(); defer { lock.unlock() }; storage[key] = value
+    }
+    func deleteFromKeychain(service: String, key: String) {
+        lock.lock(); defer { lock.unlock() }; storage[key] = nil
+    }
 }
 
 private final class Flag: @unchecked Sendable {

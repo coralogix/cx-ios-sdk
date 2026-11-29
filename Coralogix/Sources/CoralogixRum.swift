@@ -661,7 +661,6 @@ public class CoralogixRum {
         guard self.tearDown() else { return }
         // Outside the lifecycle lock: an init on another thread, main included, must not wait out this bound.
         stopTracerProvider()
-        self.coralogixExporter?.shutdown(explicitTimeout: nil)
     }
 
     /// Everything shutdown does but wait for pending sends, serialised with init. false when already shut down.
@@ -699,6 +698,9 @@ public class CoralogixRum {
         // matters: shutdown is what a host calls when consent is withdrawn.
         self.sessionManager?.samplingReevaluationCallback = nil
         self.sessionManager?.detachCrashStampObserver()
+        // Under the lock: it clears the saved session and view number, which a next SDK started
+        // while the batch processor was still stopping would already have written.
+        self.coralogixExporter?.shutdown(explicitTimeout: nil)
         return true
     }
     

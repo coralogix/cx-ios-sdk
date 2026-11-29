@@ -87,6 +87,9 @@ public class CoralogixExporter: SpanExporter {
     /// must still send nothing its batch processor exports after that.
     private let retiredLock = NSLock()
     private var _isRetired = false
+    /// Guarded by `retiredLock`. The SDK shuts the exporter down itself, then its batch processor
+    /// does again when it stops, possibly after a next SDK started; only the first one clears state.
+    private var hasShutDown = false
 
     /// What sessions held until an error hold, and the drain that sends it once they have one.
     let errorOnlyBuffer: ErrorOnlyBuffer
@@ -681,6 +684,11 @@ public class CoralogixExporter: SpanExporter {
     }
     
     public func shutdown(explicitTimeout: TimeInterval?) {
+        retiredLock.lock()
+        let repeated = hasShutDown
+        hasShutDown = true
+        retiredLock.unlock()
+        guard !repeated else { return }
         shutdownErrorOnly()
         self.sessionManager.shutdown()
         self.viewManager.shutdown()
