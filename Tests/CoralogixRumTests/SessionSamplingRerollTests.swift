@@ -6,7 +6,7 @@
 //      holds, so network instrumentation stays alive to propagate trace context.
 //   2. The exporter's per-session sampling decision is seeded at init.
 //   3. Session rotation invokes the reroll callback through `samplingReevaluationCallback`,
-//      keeping the exporter's flag in sync — without clobbering `sessionChangedCallback`.
+//      keeping the exporter's flag in sync.
 //
 
 import XCTest
@@ -83,31 +83,6 @@ final class SessionSamplingRerollTests: XCTestCase {
 
         XCTAssertEqual(rum.coralogixExporter?.isCurrentSessionSampledIn(), false,
                        "After rotation the reroll path must run; with sampleRate=0 the flag stays false.")
-    }
-
-    // MARK: - No-clobber regression for sessionChangedCallback
-
-    func testSessionRotation_firesBothSamplingReevaluationAndSessionChangedCallbacks() {
-        let rum = CoralogixRum(options: makeOptions(sampleRate: 100, exclude: []))
-        defer { rum.shutdown() }
-
-        guard let sessionManager = rum.sessionManager else {
-            return XCTFail("SessionManager must exist after a successful init.")
-        }
-
-        XCTAssertNotNil(sessionManager.samplingReevaluationCallback,
-                        "CoralogixRum.startup must install samplingReevaluationCallback.")
-
-        // CoralogixRum.startup installs samplingReevaluationCallback; attach a sessionChangedCallback
-        // here. Callbacks fire synchronously inside
-        // setupSessionMetadata, so a Bool flag is enough — no async wait needed.
-        var sessionChangedFired = false
-        sessionManager.sessionChangedCallback = { _ in sessionChangedFired = true }
-
-        sessionManager.setupSessionMetadata()
-
-        XCTAssertTrue(sessionChangedFired,
-                      "sessionChangedCallback must fire on rotation; if samplingReevaluationCallback had clobbered it, this would be false.")
     }
 
     // MARK: - The callback carries its own rotation's decision

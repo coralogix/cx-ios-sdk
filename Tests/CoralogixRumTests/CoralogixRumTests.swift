@@ -112,58 +112,6 @@ final class CoralogixRumTests: XCTestCase {
         XCTAssertFalse(CoralogixRum.isInitialized)
     }
     
-    func testIsDebug() {
-        var mockOptions =  CoralogixExporterOptions(coralogixDomain: CoralogixDomain.US2,
-                                                    userContext: nil,
-                                                    environment: "PROD",
-                                                    application: "TestApp-iOS",
-                                                    version: "1.0",
-                                                    publicKey: "token",
-                                                    ignoreUrls: [],
-                                                    ignoreErrors: [],
-                                                    labels: ["item" : "banana", "itemPrice" : 1000],
-                                                    sessionSampleRate: 100,
-                                                    debug: true)
-        var coralogixRum = CoralogixRum(options: mockOptions)
-        // Test when debug is true
-        XCTAssertTrue(coralogixRum.isDebug())
-        
-        // Test when debug is false
-        CoralogixRum.isInitialized = false
-        mockOptions =  CoralogixExporterOptions(coralogixDomain: CoralogixDomain.US2,
-                                                userContext: nil,
-                                                environment: "PROD",
-                                                application: "TestApp-iOS",
-                                                version: "1.0",
-                                                publicKey: "token",
-                                                ignoreUrls: [],
-                                                ignoreErrors: [],
-                                                labels: ["item" : "banana", "itemPrice" : 1000],
-                                                sessionSampleRate: 100,
-                                                debug: false)
-        coralogixRum = CoralogixRum(options: mockOptions)
-        XCTAssertFalse(coralogixRum.isDebug())
-    }
-    
-    func testGetSessionCreationTimestamp() {
-        let mockSessionManager = SessionManager()
-        let mockOptions =  CoralogixExporterOptions(coralogixDomain: CoralogixDomain.US2,
-                                                    userContext: nil,
-                                                    environment: "PROD",
-                                                    application: "TestApp-iOS",
-                                                    version: "1.0",
-                                                    publicKey: "token",
-                                                    ignoreUrls: [],
-                                                    ignoreErrors: [],
-                                                    labels: ["item" : "banana", "itemPrice" : 1000],
-                                                    sessionSampleRate: 100,
-                                                    debug: true)
-        let coralogixRum = CoralogixRum(options: mockOptions, sessionManager: mockSessionManager)
-        
-        // Test with a valid session metadata
-        XCTAssertNotNil(coralogixRum.getSessionCreationTimestamp())
-    }
-    
     func testGetNavigationSpanShouldSetCorrectAttributes() throws {
         let coralogixRum = makeMockCoralogixRum()
         

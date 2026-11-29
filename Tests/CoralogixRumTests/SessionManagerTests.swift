@@ -58,8 +58,8 @@ class SessionManagerTests: XCTestCase {
         sessionManager.setupSessionMetadata()
         sessionManager.lastActivity = Date().addingTimeInterval(-(16 * 60)) // simulate idle
 
-        let expectation = expectation(description: "SessionChangedCallback triggered")
-        sessionManager.sessionChangedCallback = { _ in
+        let expectation = expectation(description: "rotation reported")
+        sessionManager.samplingReevaluationCallback = { _, _ in
             expectation.fulfill()
         }
 
@@ -119,7 +119,7 @@ class SessionManagerTests: XCTestCase {
 
     func testCallbackTriggeredOnSessionChange() {
         var callbackSessionId: String?
-        sessionManager.sessionChangedCallback = { sessionId in
+        sessionManager.samplingReevaluationCallback = { sessionId, _ in
             callbackSessionId = sessionId
         }
 
@@ -156,7 +156,7 @@ class SessionManagerTests: XCTestCase {
     // independent gaps contributed; these tests pin each one as a regression:
     //   1. `getSessionMetadata` must rotate stale sessions even when idle
     //      (rotation is purely time-based; idle gates *export*, not rotation).
-    //   2. The rotation must fire `sessionEndedCallback` AND `sessionChangedCallback`
+    //   2. The rotation must fire `sessionEndedCallback` AND `samplingReevaluationCallback`
     //      so sampling and session listeners observe the transition.
     //   3. `lastSnapshotEventTime` must reset on rotation so a fresh session can
     //      emit its first snapshot immediately.
@@ -196,7 +196,7 @@ class SessionManagerTests: XCTestCase {
 
     /// Callback wiring contract: the rotation that recovers a stale idle session
     /// must notify listeners (sampling re-roll) via both
-    /// `sessionEndedCallback` and `sessionChangedCallback`. Regression guard for
+    /// `sessionEndedCallback` and `samplingReevaluationCallback`. Regression guard for
     /// the case where the rotation branch fired but the listeners were skipped.
     func testHourPassed_whileIdle_firesSessionCallbacks() {
         sessionManager.setupSessionMetadata()
@@ -210,12 +210,12 @@ class SessionManagerTests: XCTestCase {
         sessionManager.lastActivity = Date().addingTimeInterval(-(16 * 60))
 
         let endedExpectation = expectation(description: "sessionEndedCallback fires when stale session rotates")
-        let changedExpectation = expectation(description: "sessionChangedCallback fires with a fresh session id")
+        let changedExpectation = expectation(description: "the rotation is reported with a fresh session id")
 
         sessionManager.sessionEndedCallback = {
             endedExpectation.fulfill()
         }
-        sessionManager.sessionChangedCallback = { newId in
+        sessionManager.samplingReevaluationCallback = { newId, _ in
             XCTAssertNotEqual(newId, staleSessionId, "Callback must receive the new (rotated) session id")
             changedExpectation.fulfill()
         }

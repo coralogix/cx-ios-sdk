@@ -2,9 +2,10 @@
 //  KeptPublicGettersTests.swift
 //  Coralogix-Rum-Tests
 //
-//  Compile guard: the session getters below are customer-visible API. This file imports the
-//  module WITHOUT `@testable`, so it stops compiling if any of them loses `public` or changes
-//  its signature. Behaviour is pinned in `RumWithoutReplayTests`.
+//  Compile guard: the session id is the one session getter customers keep (it is in the README).
+//  This file imports the module WITHOUT `@testable`, so it stops compiling if `getSessionId`
+//  loses `public` or changes its type. The other session getters are removed in 3.0.0; that is
+//  pinned by `RemovedPublicSurfaceTests`.
 //
 
 import XCTest
@@ -13,19 +14,9 @@ import Coralogix
 
 final class KeptPublicGettersTests: XCTestCase {
 
-    func testSessionGetters_arePublicWithTheirSignatures() {
-        let getSessionID: (CoralogixRum) -> () -> String = CoralogixRum.getSessionID
-        let getSessionCreationTimestamp: (CoralogixRum) -> () -> TimeInterval = CoralogixRum.getSessionCreationTimestamp
-        let getApplication: (CoralogixRum) -> () -> String = CoralogixRum.getApplication
-        let getCoralogixDomain: (CoralogixRum) -> () -> String = CoralogixRum.getCoralogixDomain
-        let getPublicKey: (CoralogixRum) -> () -> String = CoralogixRum.getPublicKey
-        let getProxyUrl: (CoralogixRum) -> () -> String = CoralogixRum.getProxyUrl
-        let isDebug: (CoralogixRum) -> () -> Bool = CoralogixRum.isDebug
-        let isIdle: (CoralogixRum) -> () -> Bool = CoralogixRum.isIdle
-        let isSessionSampledIn: (CoralogixRum) -> () -> Bool = CoralogixRum.isSessionSampledIn
-
-        let named: [Any] = [getSessionID, getSessionCreationTimestamp, getApplication, getCoralogixDomain,
-                            getPublicKey, getProxyUrl, isDebug, isIdle, isSessionSampledIn]
-        XCTAssertEqual(named.count, 9)
+    func testGetSessionId_isPublicWithItsType() {
+        let rum: CoralogixRum? = nil
+        let sessionId: String?? = rum.map { $0.getSessionId }
+        XCTAssertNil(sessionId, "compile guard: the line above must type-check through a plain import")
     }
 }

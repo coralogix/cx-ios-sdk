@@ -1,55 +1,28 @@
 //
 //  SecondInitIgnoredTests.swift
 //
-//  CX-71257: one SDK per process, as on Android 3.0.0 (`CoralogixRum.initialize` returns early and logs
+//  One SDK per process, as on Android 3.0.0 (`CoralogixRum.initialize` returns early and logs
 //  "CoralogixRum is already initialized!"). A second `CoralogixRum(options:…)` while an instance is live —
-//  no `shutdown()` between — is ignored: the live SDK keeps running unchanged and the new object is inert.
+//  no `shutdown()` between — is ignored: no second SDK is built and the live SDK keeps its options.
 //
-//  HEADER CONTRACT — the only production changes this file sanctions (all in `CoralogixRum.swift`):
+//  CONTRACT these tests pin:
 //
-//  1. `public init(options:sdkFramework:sessionManager:)` — the `sessionManager` parameter becomes
-//     `@autoclosure () -> SessionManager? = SessionManager.forLaunch()`, evaluated ONLY on the path that
-//     initializes. Why: evaluating `SessionManager.forLaunch()` mints a session and rewrites the crash
-//     context's session to it (probed: the live id was replaced by the orphan's), so a default argument
-//     evaluated before the guard would misfile the live session's crashes. Call sites stay source-compatible.
-//  2. The guard is the FIRST statement of `init` (N1 + N4). Check and claim are ONE hold of the existing
-//     `liveInstanceLock` :
-//         liveInstanceLock.lock()
-//         let busy = (isInitialized && liveInstance != nil) || initClaimed
-//         if !busy { initClaimed = true }
-//         liveInstanceLock.unlock()
-//         guard !busy else { isInert = true; Log.w("CoralogixRum is already initialized!"); return }
-//         defer { liveInstanceLock.lock(); initClaimed = false; liveInstanceLock.unlock() }
-//     with `private static var initClaimed = false` (guarded by `liveInstanceLock`). The claim is released by the
-//     `defer`, i.e. after `attachBus` has set `liveInstance`, and also when startup returns early. No lock is held
-//     across startup for the claim; init and `shutdown()` are serialized by the
-//     lifecycle lock (item 5). Racing inits take the lifecycle lock in turn; the losers are inert.
-//     Nothing before the guard runs: no `mobileSDK` write, no `Log.isDebug` write, no session manager, exporter,
-//     tracer provider, swizzle, instrumentation, crash recovery, bus handler or `liveInstance` change. The warning
-//     is gated by the live `Log.isDebug`, as Android's is by the live debug flag.
-//     "Live" includes the weak `liveInstance`: an instance the host dropped without `shutdown()` is deallocated
-//     (probed) and can no longer be shut down, so a later init is NOT ignored (today's behaviour).
-//  3. `private var isInert = false`, set on the ignored path.
-//       - `public var isInitialized: Bool` → `!isInert && CoralogixRum.isInitialized` (the inert instance says false);
-//       - every `guard CoralogixRum.isInitialized` in an INSTANCE method becomes `guard self.isInitialized`, so that
-//         property is the one choke point (`flush`'s `if CoralogixRum.isInitialized` likewise). Without it,
-//         `sendCustomMeasurement`, `setUserInteraction` and `setNetworkRequestContext` reach `makeSpan` through the
-//         live global tracer provider and the host's exporter receives session-less spans (4b finding).
-//         Not inside escaping `[weak self]` closures (the `topUpInstrumentations` hop keeps its static check);
-//       - `shutdown()` returns at once when `isInert` (today any instance's shutdown flips the process-wide flag,
-//         retires the bus and silences the live instance).
-//     No forwarding to the live instance.
-//  4. Unchanged: `shutdown()` on the live instance, then a new init → a fully live SDK with the new options.
-//  5. S1 (round 2, supersedes "shutdown is not serialized" in item 2): init and `shutdown()` are serialised like
-//     Android's `@Synchronized` initialize/shutdown. Sanctioned: ONE new `private static let` lock in
-//     `CoralogixRum.swift` (NSRecursiveLock — Android's `synchronized` is re-entrant), taken first and held across
-//     the WHOLE `init` body (inert return included) and the WHOLE `shutdown()` (its bounded 5 s wait included).
-//     `liveInstanceLock`, `initClaimed` and the claim stay as they are. Whoever takes
-//     the lock first runs first: a shutdown racing an init waits for it and the SDK ends OFF; an init racing a
-//     shutdown runs after it and ends LIVE with its own options. Never the zombie: a non-inert instance whose
-//     `isInitialized` is false because a shutdown that started before it finished after it.
-//
-//  No new symbol: every test compiles today; all but those marked GUARD fail by assertion (reason on each).
+//  1. The guard is the first statement of `init`: check and claim are one hold of `liveInstanceLock`; an
+//     ignored init builds nothing (no session manager, exporter, tracer provider, swizzle, instrumentation,
+//     bus handler, `mobileSDK` or `Log.isDebug` write) and logs the warning at warning level.
+//  2. RUM keeps itself alive until `shutdown()`: an instance the app drops without shutting it down stays
+//     live (bus, session, exporter), so a later init is still ignored. Shutdown lets it go.
+//  3. The ignored instance is the app's handle to the live SDK: every call on it is forwarded to the live
+//     instance (as Android's singleton handle works), `isInitialized` and `getSessionId` included, and its
+//     `shutdown()` shuts the live SDK down.
+//  4. A shut-down instance stays off: another instance's init does not turn it back on, and its calls
+//     neither emit nor stop the new SDK.
+//  5. Init and `shutdown()` are serialised like Android's synchronized initialize/shutdown (one recursive
+//     lifecycle lock). Whoever takes it first runs first: a shutdown racing an init waits for it and the SDK
+//     ends OFF; an init racing a shutdown runs after it and ends LIVE with its own options. Never the zombie:
+//     a built instance whose `isInitialized` is false because a shutdown that started before it finished
+//     after it. Shutdown does NOT hold the lock through its bounded (5 s) wait for pending sends: no
+//     main-thread init freezes behind another thread's shutdown.
 //
 
 import XCTest
@@ -114,18 +87,20 @@ final class SecondInitIgnoredTests: XCTestCase {
                       "no second tracer provider is registered")
     }
 
-    /// RED-now: today the second instance builds a full SDK (exporter, session, instrumentations).
-    func testSecondInitWhileLive_returnsAnInertInstance() {
+    /// GUARD for the build half; RED-now for the handle half (today the ignored instance says it is not
+    /// initialized and has no session).
+    func testSecondInitWhileLive_buildsNoSecondSdk_andItsHandleReportsTheLiveOne() {
         let first = start(Self.options(application: "First"))
         XCTAssertTrue(first.isInstrumentationInstalled(.lifeCycle), "fixture: a live init installs instrumentations")
 
         let second = start(Self.options(application: "Second"))
 
-        XCTAssertFalse(second.isInitialized, "the ignored instance does not report itself initialized")
         XCTAssertNil(second.coralogixExporter, "no second exporter")
         XCTAssertNil(second.tracerProviderSdk, "no second tracer provider")
         XCTAssertNil(second.sessionManager, "no second session")
-        XCTAssertNil(second.getSessionId)
+        XCTAssertTrue(second.isInitialized, "the ignored instance answers for the live SDK")
+        XCTAssertNotNil(first.getSessionId)
+        XCTAssertEqual(second.getSessionId, first.getSessionId, "the ignored instance answers with the live session")
         for type in [CoralogixExporterOptions.InstrumentationType.lifeCycle, .userActions, .network,
                      .errors, .mobileVitals, .anr] {
             XCTAssertFalse(second.isInstrumentationInstalled(type), "no \(type) re-install")
@@ -175,94 +150,125 @@ final class SecondInitIgnoredTests: XCTestCase {
         XCTAssertEqual(rec.messages, [])
     }
 
-    // MARK: - The inert instance's methods
+    // MARK: - The ignored instance forwards to the live SDK
 
-    /// RED-now: today the second instance is a full SDK, so its calls change the running options, rotate,
-    /// and its shutdown stops RUM for the process.
-    func testInertInstanceMethods_changeNothingAndDoNotStopTheLiveSdk() throws {
+    /// RED-now: today the ignored instance's calls do nothing and its shutdown leaves the live SDK running.
+    func testIgnoredInstance_forwardsItsCallsToTheLiveSdk() throws {
         let first = start(Self.options(application: "First"))
-        let sessionId = try XCTUnwrap(first.getSessionId)
         let rec = subscribeAndSkipCurrentState()
-        let inert = start(Self.options(application: "Second"))
+        let second = start(Self.options(application: "Second"))
         CoralogixRum.drainBus()
         rec.clear()
 
-        inert.set(labels: ["from": "inert"])
-        inert.setUserContext(userContext: UserContext(userId: "inert", userName: "i", userEmail: "i@i", userMetadata: [:]))
-        inert.setApplicationContext(application: "Renamed", version: "9")
-        inert.setView(name: "InertScreen")
-        inert.createNewSession()
-        inert.log(severity: .info, message: "inert-log")
-        inert.reportMobileVitalsMeasurement(type: "cpu", value: 1, units: "%")
-        inert.reportMobileVitalsMeasurement(type: "cpu", metrics: [HybridMetric(name: "inert-vital", value: 1, units: "%")])
-        inert.startTimeMeasure(name: "inert-measure")
-        inert.endTimeMeasure(name: "inert-measure")
-        XCTAssertNil(inert.getCustomTracer())
-        inert.sendBeforeSendData([["inert": true]])
-        XCTAssertEqual(inert.networkRequestSampling(), NetworkRequestSampling(isSampled: false, sessionId: nil),
-                       "the inert instance has no session to sample")
-        inert.flush()
-        inert.shutdown()
+        XCTAssertEqual(second.networkRequestSampling(), first.networkRequestSampling(),
+                       "sampling is answered for the live session")
+        XCTAssertNotNil(second.networkRequestSampling().sessionId)
+
+        second.set(labels: ["from": "second"])
+        second.setUserContext(userContext: UserContext(userId: "second", userName: "s", userEmail: "s@s", userMetadata: [:]))
+        XCTAssertEqual(second.labels?["from"] as? String, "second")
+        XCTAssertEqual(second.userContext?.userId, "second")
+        let config = try XCTUnwrap(Self.liveConfig())
+        XCTAssertEqual(config.labels?["from"] as? String, "second", "the live SDK took the labels")
+        XCTAssertEqual(config.userContext?.userId, "second", "the live SDK took the user context")
+
+        second.setApplicationContext(application: "Renamed", version: "9")
+        XCTAssertEqual(Self.liveConfig()?.application, "Renamed", "the live SDK took the application context")
+
+        let before = try XCTUnwrap(first.getSessionId)
+        second.createNewSession()
+        let after = try XCTUnwrap(first.getSessionId)
+        XCTAssertNotEqual(after, before, "the live session rotated")
+        XCTAssertEqual(second.getSessionId, after)
+        CoralogixRum.drainBus()
+        XCTAssertTrue(rec.messages.contains(.configUpdate(publicKey: "test-key", domain: CoralogixDomain.US2.rawValue,
+                                                          proxyUrl: nil, applicationName: "Renamed")),
+                      "\(rec.messages)")
+        XCTAssertTrue(rec.messages.contains { if case .sessionChanged(after, _, _, _) = $0 { return true }; return false },
+                      "\(rec.messages)")
+
+        second.shutdown()
         CoralogixRum.drainBus()
 
-        let config = try XCTUnwrap(Self.liveConfig(), "the inert shutdown must not stop the live SDK")
-        XCTAssertEqual(config.application, "First")
-        XCTAssertNil(config.labels?["from"])
-        XCTAssertNil(config.userContext)
-        XCTAssertTrue(first.isInitialized)
-        XCTAssertEqual(first.getSessionId, sessionId)
-        XCTAssertEqual(rec.messages, [], "nothing on the bus: no ViewChanged, SessionChanged, Flushing or ShuttingDown")
+        XCTAssertFalse(first.isInitialized, "the handle's shutdown stops the live SDK")
+        XCTAssertNil(Self.liveConfig())
+        XCTAssertFalse(second.isInitialized)
+        XCTAssertEqual(rec.messages.last, .shuttingDown, "\(rec.messages)")
     }
 
-    /// RED-now: today the first instance's report goes through the second's tracer provider (registered
-    /// globally), so the live stub never sees it. After the change the live report arrives (the non-vacuous
-    /// half) and the inert one does not. GUARD for later changes: an inert instance must not emit through the
-    /// live provider.
-    func testInertReportError_sendsNothing() {
+    /// RED-now: today the ignored instance's report is dropped.
+    func testIgnoredInstanceReportError_reachesTheLiveSdk() {
         let first = start(makeSamplingOptions(sampleRate: 100, exclude: [])) // the fixture ReportErrorDataLabelsTests sends through
         let uploader = StubUploader()
         first.coralogixExporter?.spanUploader = uploader
-        let inert = start(Self.options(application: "Second"))
+        let second = start(Self.options(application: "Second"))
 
-        inert.reportError(exception: NSException(name: .genericException, reason: "from-inert", userInfo: nil))
+        second.reportError(exception: NSException(name: .genericException, reason: "from-second", userInfo: nil))
         first.reportError(exception: NSException(name: .genericException, reason: "from-live", userInfo: nil))
-        first.flush()
+        second.flush()
 
-        XCTAssertTrue(waitUntil { uploader.errorMessages.contains("from-live") },
-                      "the live instance reports: \(uploader.errorMessages)")
-        XCTAssertFalse(uploader.errorMessages.contains("from-inert"), "\(uploader.errorMessages)")
+        XCTAssertTrue(waitUntil { ["from-second", "from-live"].allSatisfy(uploader.errorMessages.contains) },
+                      "both reports reach the live exporter: \(uploader.errorMessages)")
     }
 
-    /// RED-now (4b): these three reach `makeSpan` through the global tracer provider — the LIVE one — unless
-    /// the inert instance's own `isInitialized` stops them, so the host's exporter would receive spans with no
-    /// session. The live instance makes the same calls (the non-vacuous half: they do export).
-    func testInertMeasurementAndHybridCalls_exportNoSpan() {
+    /// RED-now: today these calls on the ignored instance export nothing. Forwarded, they export through the
+    /// live SDK, stamped with its session (never session-less).
+    func testIgnoredInstanceMeasurementAndHybridCalls_exportThroughTheLiveSdk() throws {
         let exported = ExportedTexts()
         CoralogixExporter.testExportCallback = { spans in exported.add(spans.map { "\($0.name) \($0.attributes)" }) }
         // A hybrid framework, so the live instance accepts hybrid interactions.
         let first = start(makeSamplingOptions(sampleRate: 100, exclude: []), framework: .flutter(version: "1.0.0"))
         first.coralogixExporter?.spanUploader = StubUploader()
-        let inert = start(Self.options(application: "Second"))
+        let second = start(Self.options(application: "Second"))
+        let liveSession = try XCTUnwrap(first.getSessionId)
 
-        for (rum, tag) in [(inert, "inert"), (first, "live")] {
-            rum.sendCustomMeasurement(name: "\(tag)-measure", value: 1)
-            rum.setUserInteraction([Keys.eventName.rawValue: "click", Keys.targetElement.rawValue: "\(tag)-button"])
-            rum.setNetworkRequestContext(dictionary: [Keys.url.rawValue: "https://\(tag).example.com/x",
-                                                      Keys.method.rawValue: "GET", Keys.statusCode.rawValue: 200])
+        second.sendCustomMeasurement(name: "second-measure", value: 1)
+        second.setUserInteraction([Keys.eventName.rawValue: "click", Keys.targetElement.rawValue: "second-button"])
+        second.setNetworkRequestContext(dictionary: [Keys.url.rawValue: "https://second.example.com/x",
+                                                     Keys.method.rawValue: "GET", Keys.statusCode.rawValue: 200])
+        second.flush()
+
+        let markers = ["second-measure", "second-button", "second.example.com"]
+        XCTAssertTrue(waitUntil { markers.allSatisfy { m in exported.texts.contains { $0.contains(m) } } },
+                      "the forwarded calls export: \(exported.texts)")
+        for text in exported.texts where markers.contains(where: text.contains) {
+            XCTAssertTrue(text.contains(liveSession), "a forwarded span carries the live session: \(text)")
         }
-        first.flush()
+    }
 
-        let liveMarkers = ["live-measure", "live-button", "live.example.com"]
-        XCTAssertTrue(waitUntil { liveMarkers.allSatisfy { m in exported.texts.contains { $0.contains(m) } } },
-                      "the live calls export: \(exported.texts)")
-        XCTAssertEqual(exported.texts.filter { $0.contains("inert") }, [], "no span from the inert instance")
+    // MARK: - A shut-down instance stays off
+
+    /// RED-now: today `isInitialized` is process-wide, so the shut-down instance says it is on again once
+    /// another instance inits, and its calls emit through the new SDK's tracer provider.
+    func testShutDownInstance_staysOffWhenAnotherInits() throws {
+        let exported = ExportedTexts()
+        CoralogixExporter.testExportCallback = { spans in exported.add(spans.map { "\($0.name) \($0.attributes)" }) }
+        let old = start(makeSamplingOptions(sampleRate: 100, exclude: []))
+        old.shutdown()
+        let next = start(makeSamplingOptions(sampleRate: 100, exclude: []))
+        next.coralogixExporter?.spanUploader = StubUploader()
+        XCTAssertTrue(CoralogixRum.liveInstance === next, "fixture: the new instance is live")
+
+        XCTAssertFalse(old.isInitialized, "a shut-down instance stays off")
+        old.log(severity: .error, message: "from-old")
+        old.sendCustomMeasurement(name: "old-measure", value: 1)
+        next.log(severity: .error, message: "from-next")
+        next.flush()
+        old.shutdown()
+
+        XCTAssertTrue(waitUntil { exported.texts.contains { $0.contains("from-next") } },
+                      "the live instance exports: \(exported.texts)")
+        XCTAssertEqual(exported.texts.filter { $0.contains("from-old") || $0.contains("old-measure") }, [],
+                       "nothing from the shut-down instance")
+        XCTAssertTrue(next.isInitialized, "a repeat shutdown of the old instance does not stop the new one")
+        XCTAssertTrue(CoralogixRum.liveInstance === next)
     }
 
     // MARK: - Racing inits (N4)
 
-    /// RED-now: today every racer runs a full startup (8 exporters, 8 sessions, the last one live). After the
-    /// change exactly one wins and the rest are inert. 10 rounds, the winner shut down between them.
-    func testRacingInits_exactlyOneIsLive_theRestAreInert() {
+    /// Exactly one racer builds an SDK; the rest build nothing and forward to it. 10 rounds, the winner shut
+    /// down between them.
+    func testRacingInits_exactlyOneIsLive_theRestForwardToIt() {
         let n = 8
         for round in 0..<10 {
             Log.isDebug = true // the racers warn before the winner's own `debug: true` may have landed
@@ -274,14 +280,15 @@ final class SecondInitIgnoredTests: XCTestCase {
             CoralogixRum.drainBus()
             subscription.cancel()
 
-            let live = racers.filter { $0.isInitialized && $0.coralogixExporter != nil && $0.sessionManager != nil }
+            let live = racers.filter { $0.coralogixExporter != nil && $0.sessionManager != nil }
             guard live.count == 1, let winner = live.first else {
                 XCTFail("round \(round): \(live.count) of \(n) racers are live")
                 racers.forEach { $0.shutdown() }
                 continue
             }
             for racer in racers where racer !== winner {
-                XCTAssertFalse(racer.isInitialized, "round \(round)")
+                XCTAssertTrue(racer.isInitialized, "round \(round): a loser's handle answers for the live SDK")
+                XCTAssertEqual(racer.getSessionId, winner.getSessionId, "round \(round)")
                 XCTAssertNil(racer.coralogixExporter, "round \(round)")
                 XCTAssertNil(racer.sessionManager, "round \(round)")
             }
@@ -316,7 +323,7 @@ final class SecondInitIgnoredTests: XCTestCase {
             XCTAssertLessThan(Date().timeIntervalSince(started), 10, "round \(round)")
             let both = [onMain] + (box.rum.map { [$0] } ?? [])
             rums.append(contentsOf: both)
-            XCTAssertEqual(both.filter { $0.isInitialized }.count, 1, "round \(round)")
+            XCTAssertEqual(both.filter { $0.coralogixExporter != nil }.count, 1, "round \(round): one SDK is built")
             both.forEach { $0.shutdown() }
         }
     }
@@ -363,22 +370,34 @@ final class SecondInitIgnoredTests: XCTestCase {
         XCTAssertEqual(config.publicKey, "key-n")
     }
 
-    /// GUARD today (passes now) — pins contract item 2's "live": an instance dropped without `shutdown()` is
-    /// gone and can never be shut down, so it must not block a later init. Fails if the guard keys on
-    /// `CoralogixRum.isInitialized` alone.
-    func testDroppedInstanceWithoutShutdown_doesNotBlockALaterInit() throws {
+    /// RED-now: today the live instance is held weakly, so an instance the app drops without `shutdown()` is
+    /// freed: the bus goes quiet with no ShuttingDown and the next init runs a full startup.
+    func testDroppedInstance_staysLiveUntilShutdown() throws {
         weak var dropped: CoralogixRum?
         autoreleasepool {
             let rum = CoralogixRum(options: Self.options(application: "Dropped"))
             dropped = rum
         }
-        XCTAssertNil(dropped, "fixture: the dropped instance is deallocated")
-        XCTAssertTrue(CoralogixRum.isInitialized, "fixture: nothing shut it down")
+        XCTAssertNotNil(dropped, "RUM keeps itself alive when the app drops the object")
+        XCTAssertTrue(dropped.map { CoralogixRum.liveInstance === $0 } ?? false, "and it stays the live one")
+        XCTAssertEqual(Self.liveConfig()?.application, "Dropped")
+        let rec = BusRecorder()
+        subscriptions.append(CoralogixRum.subscribe { rec.record($0) })
+        CoralogixRum.drainBus()
+        guard case let .currentState(_, _, _, _, _, _, _, _, app)? = rec.messages.first else {
+            return XCTFail("the bus still reports the dropped instance: \(rec.messages)")
+        }
+        XCTAssertEqual(app, "Dropped")
 
         let next = start(Self.options(application: "Next"))
+        XCTAssertNil(next.coralogixExporter, "a later init is ignored while the dropped instance runs")
+        XCTAssertEqual(Self.liveConfig()?.application, "Dropped")
 
-        XCTAssertTrue(next.isInitialized)
-        XCTAssertEqual(try XCTUnwrap(Self.liveConfig()).application, "Next")
+        autoreleasepool { Self.shutDownLiveInstance() }
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(rec.messages.last, .shuttingDown, "\(rec.messages)")
+        XCTAssertNil(dropped, "after shutdown RUM lets the instance go")
     }
 
     // MARK: - Helpers
@@ -433,6 +452,13 @@ final class SecondInitIgnoredTests: XCTestCase {
         let live = CoralogixRum.isInitialized ? CoralogixRum.liveInstance : nil
         CoralogixRum.liveInstanceLock.unlock()
         return live?.options
+    }
+
+    private static func shutDownLiveInstance() {
+        CoralogixRum.liveInstanceLock.lock()
+        let live = CoralogixRum.liveInstance
+        CoralogixRum.liveInstanceLock.unlock()
+        live?.shutdown()
     }
 
     private func subscribeAndSkipCurrentState(file: StaticString = #filePath, line: UInt = #line) -> BusRecorder {
@@ -524,7 +550,7 @@ extension SecondInitIgnoredTests {
             // Shutdown first: the init runs after it and is live with its own options.
             let live = new.isInitialized && CoralogixRum.liveInstance === new
                 && Self.liveConfig()?.application == "New-\(round)"
-            // Init first: it is ignored (inert), then the shutdown turns the SDK off.
+            // Init first: it is ignored (builds nothing), then the shutdown turns the SDK off.
             let off = !new.isInitialized && new.coralogixExporter == nil && new.sessionManager == nil
                 && !CoralogixRum.isInitialized && CoralogixRum.liveInstance == nil && Self.liveConfig() == nil
             if live { counts.live += 1 } else if off { counts.off += 1 }
@@ -538,7 +564,7 @@ extension SecondInitIgnoredTests {
     }
 
     /// GUARD (passes now). Through the public API a shutdown cannot overlap its own instance's init (the host has the
-    /// reference only when init returns) and any other instance's shutdown is a no-op (inert or already shut down) —
+    /// reference only when init returns) and an already shut-down instance's shutdown is a no-op —
     /// the overlapping case is the one above. The closest reachable case: no instance live, a thread inits A, another
     /// shuts A down the moment `liveInstance` names it (mid-startup: after `attachBus`, before init returns). The SDK
     /// ends OFF and, after the change, the shutdown returns only once the init has (it waits for it).
@@ -622,6 +648,52 @@ extension SecondInitIgnoredTests {
         }
         print("[CX-71257 S1] worst init/shutdown race wait: \(String(format: "%.3f", worst)) s")
     }
+}
+
+extension SecondInitIgnoredTests {
+
+    /// RED-now: today the shutdown holds the lifecycle lock through its up-to-5 s wait for pending sends, so
+    /// an init on the main thread freezes behind a shutdown running on another thread. The shutdown is held
+    /// inside that wait (a span processor whose own shutdown blocks).
+    func testShutdownWaitingOnPendingSends_doesNotHoldBackAnInitOnMain() throws {
+        let old = start(Self.options(application: "Old", swizzling: false))
+        let stall = ShutdownStall()
+        try XCTUnwrap(old.tracerProviderSdk).addSpanProcessor(stall)
+        let shutdownDone = Flag()
+        DispatchQueue.global(qos: .userInitiated).async { old.shutdown(); shutdownDone.set() }
+        XCTAssertTrue(waitUntil { stall.entered.isSet }, "fixture: the shutdown is waiting on pending sends")
+        XCTAssertTrue(Thread.isMainThread, "fixture: the init below runs on main")
+
+        let started = Date()
+        let new = start(Self.options(application: "New", key: "key-new", swizzling: false))
+        let initTook = Date().timeIntervalSince(started)
+        stall.open()
+        XCTAssertTrue(waitUntil(timeout: 10) { shutdownDone.isSet }, "the shutdown finishes")
+
+        XCTAssertLessThan(initTook, 1, "the init on main waited \(initTook) s for another thread's shutdown")
+        XCTAssertTrue(new.isInitialized, "the shutdown finishing after the init must not switch the new SDK off")
+        XCTAssertTrue(CoralogixRum.liveInstance === new)
+        XCTAssertEqual(Self.liveConfig()?.application, "New")
+        XCTAssertEqual(Self.liveConfig()?.publicKey, "key-new")
+    }
+}
+
+/// A span processor whose shutdown blocks (bounded) until `open()`: the batch processor still sending.
+private final class ShutdownStall: SpanProcessor, @unchecked Sendable {
+    let entered = Flag()
+    private let released = DispatchSemaphore(value: 0)
+
+    func open() { released.signal() }
+
+    var isStartRequired: Bool { false }
+    var isEndRequired: Bool { false }
+    func onStart(parentContext: SpanContext?, span: any ReadableSpan) {}
+    func onEnd(span: any ReadableSpan) {}
+    func shutdown(explicitTimeout: TimeInterval?) {
+        entered.set()
+        _ = released.wait(timeout: .now() + 10) // bounded, so a failed run cannot hang the suite
+    }
+    func forceFlush(timeout: TimeInterval?) {}
 }
 
 /// A global span whose end blocks the thread ending it (the registry teardown in `shutdown()`) until `open()`.

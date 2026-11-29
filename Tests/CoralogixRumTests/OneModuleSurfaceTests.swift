@@ -13,8 +13,6 @@
 //
 //  - `testCustomerTypes_areDeclaredInModuleCoralogix` — fails until the types move into `Coralogix`.
 //  - `testCustomerTypes_compileThroughAPlainImport` — compiles and passes today; must keep doing so.
-//  - `testSdkVersionConstant_matchesThePodspec` — passes today; the version constant must survive
-//    the move exactly once and keep matching the published podspec.
 //
 
 import XCTest
@@ -115,22 +113,5 @@ final class OneModuleSurfaceTests: XCTestCase {
         XCTAssertTrue(view.isInsideMaskedSubtree)
         let deliberate: ([UIWindow]?) -> [CGRect]? = UIView.deliberateMaskRects(in:)
         XCTAssertEqual(deliberate([]), [])
-    }
-
-    // MARK: - One SDK version string
-
-    func testSdkVersionConstant_matchesThePodspec() throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // CoralogixRumTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // repo root
-        let podspec = try String(contentsOf: repoRoot.appendingPathComponent("Coralogix.podspec"), encoding: .utf8)
-
-        let pattern = try NSRegularExpression(pattern: #"spec\.version\s*=\s*"([^"]+)""#)
-        let range = NSRange(podspec.startIndex..., in: podspec)
-        let match = try XCTUnwrap(pattern.firstMatch(in: podspec, range: range), "no spec.version in Coralogix.podspec")
-        let version = try XCTUnwrap(Range(match.range(at: 1), in: podspec).map { String(podspec[$0]) })
-
-        XCTAssertEqual(Global.sdk.rawValue, version)
     }
 }

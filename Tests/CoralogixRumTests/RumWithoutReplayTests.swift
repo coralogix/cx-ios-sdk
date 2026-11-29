@@ -12,10 +12,6 @@
 //    - `CoralogixRum.reportError(error:)`, `log(severity:message:)`, `initializeANRInstrumentation()`
 //      + `metricsManager.eventReporter`, `trackNavigation(for:)` — error, ANR and navigation spans.
 //    - `CoralogixExporter.export(spans:explicitTimeout:)` with `spanUploader` — the wire payload.
-//    - `CoralogixRum.getSessionID()`, `getSessionCreationTimestamp()`, `getApplication()`,
-//      `getCoralogixDomain()`, `getPublicKey()`, `getProxyUrl()`, `isDebug()`, `isIdle()`,
-//      `isSessionSampledIn()` — the session getters, kept as plain public `CoralogixRum` methods
-//      with today's behaviour (their `public` is pinned separately by `KeptPublicGettersTests`).
 //    - `CoralogixRum.reportError(message:stackTrace:errorType:isCrash:)` — a hybrid live crash,
 //      whose span must still be flushed once it ends.
 //  Every test here is a GUARD: it passes before the removal and must still pass after it.
@@ -324,49 +320,5 @@ final class RumWithoutReplayTests: XCTestCase {
         let cxRum = try XCTUnwrap(payloads.first { eventType($0) == CoralogixEventType.error.rawValue })
         let session = try XCTUnwrap(cxRum[Keys.sessionContext.rawValue] as? [String: Any])
         XCTAssertEqual(session[Keys.hasRecording.rawValue] as? Bool, false)
-    }
-
-    // MARK: - 5. Kept session getters (D2)
-
-    func testKeptGetters_returnWhatTheyDidBefore() throws {
-        let rum = makeRum(proxyUrl: "https://proxy.example.test", debug: true)
-        let sessionManager = try XCTUnwrap(rum.sessionManager)
-        let metadata = try XCTUnwrap(sessionManager.getSessionMetadata())
-
-        XCTAssertFalse(rum.getSessionID().isEmpty)
-        XCTAssertEqual(rum.getSessionID(), metadata.sessionId)
-        XCTAssertEqual(rum.getSessionCreationTimestamp(), metadata.sessionCreationDate)
-        XCTAssertGreaterThan(rum.getSessionCreationTimestamp(), 0)
-        XCTAssertEqual(rum.getApplication(), "NoReplayApp")
-        XCTAssertEqual(rum.getCoralogixDomain(), CoralogixDomain.EU2.rawValue)
-        XCTAssertEqual(rum.getPublicKey(), "no-replay-key")
-        XCTAssertEqual(rum.getProxyUrl(), "https://proxy.example.test")
-        XCTAssertTrue(rum.isDebug())
-        XCTAssertEqual(rum.isIdle(), sessionManager.isIdle)
-        XCTAssertFalse(rum.isIdle(), "a just-started session is not idle")
-        XCTAssertTrue(rum.isSessionSampledIn(), "sample rate 100 samples the session in")
-    }
-
-    func testIsIdle_isTrue_afterFifteenMinutesWithoutActivity() throws {
-        let rum = makeRum()
-        let sessionManager = try XCTUnwrap(rum.coralogixExporter?.getSessionManager())
-
-        sessionManager.lastActivity = Date().addingTimeInterval(-16 * 60)
-
-        XCTAssertTrue(rum.isIdle())
-    }
-
-    func testKeptGetters_defaults_whenUnset() {
-        let rum = makeRum()
-
-        XCTAssertEqual(rum.getProxyUrl(), "")
-        XCTAssertFalse(rum.isDebug())
-    }
-
-    func testIsSessionSampledIn_isFalse_forASampledOutSession() {
-        let rum = CoralogixRum(options: makeSamplingOptions(sampleRate: 0, exclude: []))
-        self.rum = rum
-
-        XCTAssertFalse(rum.isSessionSampledIn())
     }
 }

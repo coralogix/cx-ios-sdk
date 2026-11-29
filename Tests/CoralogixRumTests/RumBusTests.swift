@@ -37,10 +37,11 @@
 //        Test seam: returns once every delivery queued on the bus before the call has run.
 //    var SessionManager.scheduleIdleCheck: (_ delay: TimeInterval, _ check: @escaping () -> Void) -> Void
 //        Test seam for the timed idle onset. Called every time the idle check is armed, with
-//        delay = (lastActivity + idle timeout) - now, in seconds; `check` runs the check. Armed on
-//        every rotation, on every activity (`updateActivityTime`) and when a check runs before the
-//        session is idle (strict `>`, as `isIdle`). Default: a real one-shot timer that fires after
-//        `delay` on its own, without activity (main or background queue).
+//        delay = (lastActivity + idle timeout) - now, in seconds; `check` runs the check. One check is
+//        armed at a time: attaching the bus arms it; activity and rotations only move `lastActivity`
+//        while one is armed; a check that runs before the session is idle (strict `>`, as `isIdle`)
+//        re-arms; an idle session has none armed until activity or a rotation arms one again.
+//        Default: a real one-shot timer that fires after `delay` on its own, without activity.
 //
 //  `CurrentState.maskTag` is the constant "cxMask". `sessionStartTime` is epoch milliseconds.
 //  `kept` is the session's sampling decision (`SessionManager.isSessionSampledIn`). `domain` is the
@@ -350,22 +351,35 @@ final class RumBusTests: XCTestCase {
         Self.assertSessionChanged(rec.messages.first, sm: sm, kept: true, idle: true)
     }
 
-    /// RED-now (compile). The idle check is armed at lastActivity + timeout, re-armed on activity and on every rotation.
-    func testIdleCheck_isArmedAtLastActivityPlusTimeout_onActivityAndOnRotation() {
+    /// RED-now. One idle timer at a time (no parked timer per tap): while a check is armed, activity and
+    /// rotations arm no other one. A check that runs early re-arms once, at lastActivity + timeout; an idle
+    /// session has none armed until activity (which starts a new session) arms one again.
+    func testIdleCheck_oneArmedAtATime() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         defer { rum.shutdown() }
-        XCTAssertEqual(arms.count, 1, "activity arms one check")
+        XCTAssertEqual(arms.count, 1, "attaching the bus arms one check")
         XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60, accuracy: 2)
 
-        sm.lastActivity = Date().addingTimeInterval(-100)
+        for _ in 0..<50 { sm.updateActivityTime() }
         rum.createNewSession()
-        XCTAssertEqual(arms.count, 2, "a rotation re-arms the check")
-        XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60 - 100, accuracy: 2,
-                       "armed at lastActivity + timeout, not at now + timeout")
+        XCTAssertEqual(arms.count, 1, "taps and rotations arm no second check while one is armed")
 
+        sm.lastActivity = Date().addingTimeInterval(-60)
+        arms.last?.check()
+        XCTAssertEqual(arms.count, 2, "a check that runs early re-arms once")
+        XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60 - 60, accuracy: 2, "armed at lastActivity + timeout")
         sm.updateActivityTime()
-        XCTAssertEqual(arms.count, 3, "activity re-arms the check")
+        XCTAssertEqual(arms.count, 2)
+
+        sm.lastActivity = Date().addingTimeInterval(-(16 * 60))
+        arms.last?.check()
+        XCTAssertEqual(arms.count, 2, "an idle session arms nothing")
+
+        sm.updateActivityTime() // resume: a new session
+        XCTAssertEqual(arms.count, 3, "activity after idle arms the check again")
         XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60, accuracy: 2)
+        sm.updateActivityTime()
+        XCTAssertEqual(arms.count, 3)
     }
 
     /// RED-now (compile). A check that runs before the session is idle publishes nothing and re-arms.
@@ -461,11 +475,12 @@ final class RumBusTests: XCTestCase {
         XCTAssertTrue(idle)
     }
 
-    /// RED-now (compile). The default `scheduleIdleCheck` really fires: with the idle timeout 0.2 s away, a
-    /// rotation re-arms the real check and `idle: true` arrives with no further activity.
+    /// The default `scheduleIdleCheck` really fires: with the idle timeout 0.5 s away when the bus attaches,
+    /// the real check is armed then and `idle: true` arrives with no further activity.
     func testDefaultIdleTimer_publishesIdleOnsetOnItsOwn() {
         let sm = Self.sessionManager()
-        let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
+        sm.lastActivity = Date().addingTimeInterval(-(15 * 60 - 0.5))
+        let rum = CoralogixRum(options: Self.options(), sessionManager: sm) // arms the real check ~0.5 s ahead
         defer { rum.shutdown() }
         let wentIdle = expectation(description: "SessionChanged idle: true")
         wentIdle.assertForOverFulfill = false
@@ -475,8 +490,6 @@ final class RumBusTests: XCTestCase {
             if case .sessionChanged(_, _, _, true) = message { wentIdle.fulfill() }
         })
 
-        sm.lastActivity = Date().addingTimeInterval(-(15 * 60 - 0.2))
-        rum.createNewSession() // re-arms the real check ~0.2 s ahead
         let id = sm.currentSessionId
         wait(for: [wentIdle], timeout: 5)
 
@@ -921,6 +934,60 @@ final class RumBusTests: XCTestCase {
         XCTAssertEqual(second.all, [], "a cancelled subscription got a message queued before cancel()")
     }
 
+    // MARK: - RUM's side of replay's messages
+
+    /// RED-now. RUM never blocks the bus thread: its handler hands slow work (making and exporting the span a
+    /// replay message asks for) off the bus queue, so RUM's own messages keep reaching subscribers meanwhile.
+    func testSlowRumWorkOnAReplayMessage_doesNotHoldUpTheBus() {
+        let sm = Self.sessionManager()
+        let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
+        defer { rum.shutdown() }
+        let stuck = DispatchGroup()
+        stuck.enter()
+        let entered = DispatchSemaphore(value: 0)
+        let tracer = MockTracer()
+        rum.tracerProvider = {
+            if !Thread.isMainThread {
+                entered.signal()
+                _ = stuck.wait(timeout: .now() + 5) // bounded, so a failed run cannot hang the suite
+            }
+            return tracer
+        }
+        let arrived = expectation(description: "ConfigUpdate delivered while RUM's span work is stuck")
+        subscriptions.append(CoralogixRum.subscribe { message in
+            if message == Self.configUpdate(app: "WhileBusy") { arrived.fulfill() }
+        })
+
+        CoralogixRum.publish(.recordingStateChanged(sessionId: sm.currentSessionId ?? "", state: .start, reason: "api"))
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "fixture: RUM started its work on the message")
+        rum.setApplicationContext(application: "WhileBusy", version: "1")
+        let result = XCTWaiter().wait(for: [arrived], timeout: 1)
+        stuck.leave()
+        drainWithTimeout()
+
+        XCTAssertEqual(result, .completed, "the bus queue waited on RUM's handling of a replay message")
+    }
+
+    /// RED-now. The old session's end-of-session cleanup runs after the rotation released the session lock, so
+    /// a RecordingStarted for the NEW session handled in between was wiped. The new session keeps its flag.
+    func testRecordingStartedForTheNewSession_survivesTheOldSessionsCleanup() {
+        let sm = Self.sessionManager()
+        let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
+        defer { rum.shutdown() }
+        let cleanup = sm.sessionEndedCallback
+        XCTAssertNotNil(cleanup, "fixture: RUM installs its end-of-session cleanup")
+        // Stands for replay's RecordingStarted landing after the rotation, before the old session's cleanup.
+        sm.sessionEndedCallback = {
+            if let id = sm.currentSessionId { sm.markRecorded(id) }
+            cleanup?()
+        }
+
+        rum.createNewSession()
+
+        XCTAssertTrue(sm.hasRecording, "the new session's recording flag was wiped by the old session's cleanup")
+        XCTAssertTrue(sm.doesSessionHasRecording())
+    }
+
     // MARK: - Helpers
 
     private func subscribe() -> Recorder {
@@ -974,13 +1041,12 @@ final class RumBusTests: XCTestCase {
         SessionManager(snapshotStore: SessionSnapshotStore())
     }
 
-    /// A RUM whose session manager hands its idle checks to the test; one check armed by activity.
+    /// A RUM whose session manager hands its idle checks to the test; attaching the bus armed one.
     private static func rumWithIdleArms() -> (CoralogixRum, SessionManager, IdleArms) {
         let sm = sessionManager()
-        let rum = CoralogixRum(options: options(), sessionManager: sm)
         let arms = IdleArms()
         sm.scheduleIdleCheck = { delay, check in arms.append(delay, check) }
-        sm.updateActivityTime()
+        let rum = CoralogixRum(options: options(), sessionManager: sm)
         return (rum, sm, arms)
     }
 
