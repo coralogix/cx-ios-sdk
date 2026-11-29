@@ -409,6 +409,11 @@ public class SessionManager {
     /// What the bus reports as idle: set by the idle check, cleared by every rotation, so a new session
     /// always starts not idle. Guarded by `sessionLock`.
     private var busIdle = false
+    /// When a rotation last cleared `busIdle`: the idle clock restarts there, as a rotation counts as
+    /// activity on Android. Guarded by `sessionLock`.
+    private var busIdleClearedAt = Date.distantPast
+    /// The later of the last activity and the last rotation that cleared idle. PRECONDITION: caller holds `sessionLock`.
+    private var idleClockStart: Date { max(lastActivity, busIdleClearedAt) }
     /// One idle check is armed at a time; a check from an earlier arm (or before `detachBus`) is stale.
     /// Both guarded by `sessionLock`.
     private var idleCheckArmed = false
@@ -452,14 +457,14 @@ public class SessionManager {
         changed(current)
     }
 
-    /// Arms the idle check at `lastActivity + timeout` unless one is already armed: an armed check that
+    /// Arms the idle check at `idleClockStart + timeout` unless one is already armed: an armed check that
     /// runs early re-arms itself, so activity only has to move `lastActivity`. PRECONDITION: caller holds `sessionLock`.
     private func armIdleCheckLocked() {
         guard busChanged != nil, !idleCheckArmed else { return }
         idleCheckArmed = true
         idleCheckGeneration += 1
         let generation = idleCheckGeneration
-        let delay = max(0, lastActivity.addingTimeInterval(idleInterval).timeIntervalSinceNow)
+        let delay = max(0, idleClockStart.addingTimeInterval(idleInterval).timeIntervalSinceNow)
         scheduleIdleCheck(delay) { [weak self] in self?.runIdleCheck(generation) }
     }
 
@@ -468,7 +473,7 @@ public class SessionManager {
         defer { sessionLock.unlock() }
         guard busChanged != nil, idleCheckArmed, generation == idleCheckGeneration else { return }
         idleCheckArmed = false
-        guard isIdle else { return armIdleCheckLocked() }
+        guard Date().timeIntervalSince(idleClockStart) > idleInterval else { return armIdleCheckLocked() }
         busIdle = true
         publishBusSessionLocked()
     }
@@ -816,7 +821,10 @@ public class SessionManager {
             }
         }
         self.prevSessionMetadata = self.sessionMetadata
-        self.busIdle = false
+        if self.busIdle {
+            self.busIdle = false
+            self.busIdleClearedAt = Date()
+        }
         if let ended = self.prevSessionMetadata?.sessionId, !ended.isEmpty {
             self.endedSessionIdCallback?(ended)
         }
