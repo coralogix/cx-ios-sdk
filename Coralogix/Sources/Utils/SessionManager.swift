@@ -306,7 +306,7 @@ public class SessionManager {
                                        value: String(_isSessionErrorOnly))
     }
 
-    public var hasRecording: Bool = false {
+    var hasRecording: Bool = false {
         didSet {
             if hasRecording != oldValue { notifyCountersChanged() }
         }
@@ -509,7 +509,7 @@ public class SessionManager {
                                                object: nil)
     }
     
-    public func doesSessionHasRecording() -> Bool {
+    func doesSessionHasRecording() -> Bool {
         return self.hasRecording
     }
 

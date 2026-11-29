@@ -51,6 +51,7 @@ final class RemovedPublicSurfaceTests: XCTestCase {
         "func initializeUserActionsInstrumentation", "func initializeNetworkInstrumentation",
         "func initializeCrashInstrumentation", "func initializeMobileVitalsInstrumentation",
         "func initializeANRInstrumentation", "func initializeNavigationInstrumentation",
+        "var hasRecording", "func doesSessionHasRecording",
     ]
 
     func testSdkInternals_areNotPublic() throws {
