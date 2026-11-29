@@ -409,12 +409,17 @@ public class CoralogixExporter: SpanExporter {
         self.viewManager = view
     }
     
-    public func update(application: String, version: String) {
+    /// Returns whether the application name changed, judged in the same hold as the write.
+    @discardableResult
+    public func update(application: String, version: String) -> Bool {
+        var changed = false
         mutateOptions {
+            changed = $0.application != application
             $0.version = version
             $0.application = application
         }
         self.recordLiveSession()
+        return changed
     }
 
     /// Updates the per-session sampling decision. Called once at init and again on every session

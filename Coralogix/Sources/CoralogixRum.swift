@@ -731,9 +731,9 @@ public class CoralogixRum {
     public func setApplicationContext(application: String, version: String) {
         if let live = forwardee { return live.setApplicationContext(application: application, version: version) }
         guard self.isInitialized else { return }
-        let applicationChanged = self.options?.application != application
-        self.coralogixExporter?.update(application: application, version: version)
-        if applicationChanged { self.publishConfigUpdateToBus() }
+        if self.coralogixExporter?.update(application: application, version: version) == true {
+            self.publishConfigUpdateToBus()
+        }
     }
 
     /// Reports a network request from a hybrid platform (Flutter / React Native).
