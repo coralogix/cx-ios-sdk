@@ -678,29 +678,41 @@ extension SecondInitIgnoredTests {
     }
 
     /// A shutdown still waiting on pending sends when the next SDK has started must not wipe the view
-    /// number the next SDK saved.
+    /// number the next SDK saved, even while a reader still holds the old view queue.
     func testLateShutdown_keepsTheNextSdksSavedViewNumber() throws {
         let keychain = LockedKeychain() // the simulator test host has no real keychain; both SDKs share this one
         let old = start(Self.options(application: "Old", swizzling: false))
         Self.useViewManager(ViewManager(keyChain: keychain), in: old)
         let stall = ShutdownStall()
         try XCTUnwrap(old.tracerProviderSdk).addSpanProcessor(stall)
+
+        // A reader (an export thread reading view context, say) still on the old view queue.
+        let readerHeld = Flag(), releaseReader = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { old.viewManager.syncSafe { readerHeld.set(); releaseReader.wait() } }
+        XCTAssertTrue(waitUntil { readerHeld.isSet }, "fixture: a reader holds the old view queue")
+
         let shutdownDone = Flag()
         DispatchQueue.global(qos: .userInitiated).async { old.shutdown(); shutdownDone.set() }
-        XCTAssertTrue(waitUntil { stall.entered.isSet }, "fixture: the shutdown is waiting on pending sends")
-        _ = old.viewManager.getViewNumber() // lets a reset the shutdown already queued run first
+        XCTAssertTrue(waitUntil { !old.isInitialized }, "fixture: the old shutdown has started")
 
-        let new = start(Self.options(application: "New", swizzling: false))
-        Self.useViewManager(ViewManager(keyChain: keychain), in: new)
-        new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Home"))
-        new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Cart"))
-        XCTAssertEqual(new.viewManager.getViewNumber(), 1, "fixture: the new SDK is on its second view")
-        XCTAssertEqual(keychain.readStringFromKeychain(service: Keys.service.rawValue, key: Keys.storedViewNumber.rawValue),
-                       "1", "fixture: the new SDK saved its view number")
+        let box = RumBox(), newDone = Flag()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let new = CoralogixRum(options: Self.options(application: "New", swizzling: false))
+            Self.useViewManager(ViewManager(keyChain: keychain), in: new)
+            new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Home"))
+            new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Cart"))
+            _ = new.viewManager.getViewNumber()
+            box.rum = new
+            newDone.set()
+        }
+        _ = waitUntil(timeout: 1) { newDone.isSet } // without the fix the new SDK is up before the reader lets go
+        releaseReader.signal()
         stall.open()
-        XCTAssertTrue(waitUntil(timeout: 10) { shutdownDone.isSet }, "the shutdown finishes")
-        _ = old.viewManager.getViewNumber() // lets anything the late part queued run
+        XCTAssertTrue(waitUntil(timeout: 10) { shutdownDone.isSet && newDone.isSet }, "both finish")
+        if let new = box.rum { rums.append(new) }
+        _ = old.viewManager.getViewNumber() // lets anything the old SDK queued run
 
+        XCTAssertEqual(box.rum?.viewManager.getViewNumber(), 1, "fixture: the new SDK is on its second view")
         let saved = keychain.readStringFromKeychain(service: Keys.service.rawValue, key: Keys.storedViewNumber.rawValue)
         XCTAssertEqual(saved, "1", "the old SDK's late shutdown wiped the new SDK's saved view number")
     }

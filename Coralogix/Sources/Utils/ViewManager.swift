@@ -125,7 +125,7 @@ public class ViewManager {
     // the empty-string-as-nil sentinel that would (a) collide with a future presence-
     // check caller and (b) leave stale data if the protocol impl ever no-ops on
     // empty-string writes. PRECONDITION: caller holds the syncQueue barrier (true
-    // for set/reset/shutdown — all three execute inside async(flags: .barrier)).
+    // for set/reset/shutdown — all three execute inside a .barrier block).
     private func persistViewNumber() {
         if let viewNumber = self.viewNumber {
             self.keyChain?.writeStringToKeychain(service: Keys.service.rawValue,
@@ -182,7 +182,8 @@ public class ViewManager {
     }
 
     func shutdown() {
-        syncQueue.async(flags: .barrier) { [weak self] in
+        // Sync: the delete must finish under the caller's lifecycle lock, before a next SDK saves its number.
+        syncQueue.sync(flags: .barrier) { [weak self] in
             guard let self = self else { return }
 
             self.visibleView = nil

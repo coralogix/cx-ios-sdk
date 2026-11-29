@@ -433,11 +433,31 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
         XCTAssertEqual(rec.messages.count, 2, "idle, then the new session: \(rec.messages)")
         Self.assertSessionChanged(rec.messages.last, sm: sm, kept: true, idle: false)
+        XCTAssertFalse(sm.isIdle, "export agrees with the bus: the new session's events are sent")
         XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60, accuracy: 2, "armed a full timeout from the rotation")
 
         arms.last?.check()
         CoralogixRum.drainBus()
         XCTAssertEqual(rec.messages.count, 2, "no flap back to idle: \(rec.messages)")
+    }
+
+    /// The same when the idle check is late (timers paused while suspended): the session is over the idle
+    /// timeout but not yet reported idle when a max-age rotation starts the next one.
+    func testRotationBeforeALateIdleCheck_doesNotFlapToIdle() {
+        let (rum, sm, arms) = Self.rumWithIdleArms()
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+        sm.lastActivity = Date().addingTimeInterval(-(61 * 60))
+        Self.expire(sm)
+
+        _ = rum.getSessionId // rotates past max age before the armed check has run
+        XCTAssertFalse(sm.isIdle, "export agrees with the bus: the new session's events are sent")
+        arms.last?.check() // the late check
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(rec.messages.count, 1, "only the new session, no flap to idle: \(rec.messages)")
+        Self.assertSessionChanged(rec.messages.last, sm: sm, kept: true, idle: false)
+        XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60, accuracy: 2, "re-armed a full timeout from the rotation")
     }
 
     /// RED-now (compile). Activity after idle starts a new session — one SessionChanged, idle false.
