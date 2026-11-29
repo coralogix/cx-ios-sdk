@@ -386,6 +386,28 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertEqual(screenshots(uploader).filter { Self.screenshotId(of: $0) == "shot-1" }.count, 1, "exactly one")
     }
 
+    /// A screenshot carries no view, neither the current one nor the view of a previous session.
+    func testScreenshotTaken_carriesNoView_currentOrPreviousSession() throws {
+        let sm = Self.sessionManager()
+        Self.backdate(sm, seconds: 30)
+        let (rum, uploader) = try start(sm: sm)
+        rum.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Home"))
+        XCTAssertEqual(rum.viewManager.getViewNumber(), 0, "fixture: a view is showing")
+        let first = try XCTUnwrap(sm.currentSessionId)
+        rum.createNewSession()
+        let second = try XCTUnwrap(sm.currentSessionId)
+
+        CoralogixRum.publish(.screenshotTaken(screenshotId: "prev-view", sessionId: first, timestamp: Self.nowMs() - 3_000))
+        CoralogixRum.publish(.screenshotTaken(screenshotId: "cur-view", sessionId: second, timestamp: Self.nowMs()))
+        CoralogixRum.drainBus()
+
+        for id in ["prev-view", "cur-view"] {
+            let event = try awaitEvent(rum, uploader, id) { Self.screenshotId(of: $0) == id }
+            XCTAssertNil(event[Keys.viewContext.rawValue], "\(id): no view_context")
+            XCTAssertNil(event[Keys.viewNumber.rawValue], "\(id): no view_number")
+        }
+    }
+
     /// RED-now. A screenshot of the previous session is exported under that session, with its own time; one
     /// naming neither the current nor the previous session exports nothing.
     func testScreenshotTaken_previousSession_isExportedUnderIt_foreignIsDropped() throws {

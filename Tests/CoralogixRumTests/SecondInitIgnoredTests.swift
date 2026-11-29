@@ -676,6 +676,29 @@ extension SecondInitIgnoredTests {
         XCTAssertEqual(Self.liveConfig()?.application, "New")
         XCTAssertEqual(Self.liveConfig()?.publicKey, "key-new")
     }
+
+    /// A shutdown still waiting on pending sends when the next SDK has started must not wipe the view
+    /// number the next SDK saved.
+    func testLateShutdown_keepsTheNextSdksSavedViewNumber() throws {
+        let old = start(Self.options(application: "Old", swizzling: false))
+        let stall = ShutdownStall()
+        try XCTUnwrap(old.tracerProviderSdk).addSpanProcessor(stall)
+        let shutdownDone = Flag()
+        DispatchQueue.global(qos: .userInitiated).async { old.shutdown(); shutdownDone.set() }
+        XCTAssertTrue(waitUntil { stall.entered.isSet }, "fixture: the shutdown is waiting on pending sends")
+
+        let new = start(Self.options(application: "New", swizzling: false))
+        new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Home"))
+        new.viewManager.set(cxView: CXView(state: .notifyOnAppear, name: "Cart"))
+        XCTAssertEqual(new.viewManager.getViewNumber(), 1, "fixture: the new SDK is on its second view")
+        stall.open()
+        XCTAssertTrue(waitUntil(timeout: 10) { shutdownDone.isSet }, "the shutdown finishes")
+        _ = old.viewManager.getViewNumber() // lets the old view manager's queued reset run
+
+        let saved = KeychainManager().readStringFromKeychain(service: Keys.service.rawValue,
+                                                            key: Keys.storedViewNumber.rawValue)
+        XCTAssertEqual(saved, "1", "the old SDK's late shutdown wiped the new SDK's saved view number")
+    }
 }
 
 /// A span processor whose shutdown blocks (bounded) until `open()`: the batch processor still sending.

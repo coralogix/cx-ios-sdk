@@ -419,6 +419,27 @@ final class RumBusTests: XCTestCase {
         XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60 - 60, accuracy: 2)
     }
 
+    /// A rotation with no activity (max age reached while idle) starts a session that stays not idle for a
+    /// full idle timeout from the rotation, as on Android, instead of flapping straight back to idle.
+    func testRotationWhileIdle_staysNotIdleForAFullTimeoutFromTheRotation() {
+        let (rum, sm, arms) = Self.rumWithIdleArms()
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+        sm.lastActivity = Date().addingTimeInterval(-(61 * 60))
+        arms.last?.check()
+        Self.expire(sm)
+
+        _ = rum.getSessionId // RUM's own read rotates past max age
+        CoralogixRum.drainBus()
+        XCTAssertEqual(rec.messages.count, 2, "idle, then the new session: \(rec.messages)")
+        Self.assertSessionChanged(rec.messages.last, sm: sm, kept: true, idle: false)
+        XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60, accuracy: 2, "armed a full timeout from the rotation")
+
+        arms.last?.check()
+        CoralogixRum.drainBus()
+        XCTAssertEqual(rec.messages.count, 2, "no flap back to idle: \(rec.messages)")
+    }
+
     /// RED-now (compile). Activity after idle starts a new session — one SessionChanged, idle false.
     func testResumeAfterIdle_publishesOneSessionChangedForTheNewSession() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
