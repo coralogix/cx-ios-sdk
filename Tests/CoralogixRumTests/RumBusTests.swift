@@ -2,7 +2,7 @@
 //  RumBusTests.swift
 //
 //  The RUM bus: the two-way, fire-and-forget channel the session-replay wrapper subscribes to.
-//  RUM publishes its side here (sticky CurrentState, SessionChanged, ViewChanged, ShuttingDown,
+//  RUM publishes its side here (sticky CurrentState, SessionChanged, ConfigUpdate, ShuttingDown,
 //  Flushing); replay's side (`publish`) is accepted and, with no RUM handler installed, dropped.
 //
 //  SANCTIONED SYMBOLS (the implementation may create exactly these; tests use nothing else new):
@@ -10,22 +10,26 @@
 //  In module `Coralogix`, each declared `@_spi(RumBus) public` (never plain `public`), cases,
 //  labels and shapes exactly as below:
 //    enum RumBusScalar: Sendable, Equatable { case string(String), number(Double), bool(Bool), null }
+//    enum RumBusRecordingState: String, Sendable, Equatable { case start, stop }
 //    enum RumToReplay: Sendable, Equatable {
-//        case currentState(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool,
-//                          currentScreen: String?, maskTag: String)
+//        case currentState(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool, maskTag: String,
+//                          publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
 //        case sessionChanged(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool)
-//        case viewChanged(screen: String)
+//        case configUpdate(publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
 //        case shuttingDown
 //        case flushing }
 //    enum ReplayToRum: Sendable, Equatable {
 //        case recordingStarted(sessionId: String)
-//        case recordingStopped(sessionId: String)
+//        case recordingStateChanged(sessionId: String, state: RumBusRecordingState, reason: String)
 //        case screenshotTaken(screenshotId: String, sessionId: String, timestamp: Int)
 //        case replaySettings(settings: [String: RumBusScalar]) }
 //    final class RumBusSubscription { func cancel() }   — nothing queued after cancel() is delivered
 //    final class RumBus                                  — one per process, outlives init/shutdown/re-init
 //    static func CoralogixRum.subscribe(_ handler: @escaping @Sendable (RumToReplay) -> Void) -> RumBusSubscription
 //    static func CoralogixRum.publish(_ message: ReplayToRum)   — enqueues and returns
+//  Removed: `viewChanged`, `currentState.currentScreen`, `recordingStopped`, the public static
+//  `CoralogixRum.getConfig()`, and `public` on `CoralogixExporterOptions.coralogixDomain`, `.publicKey`
+//  and `.application` (internal again). No screen or view travels on the bus.
 //
 //  Internal (not SPI, not public):
 //    RumBus.rumPublish(_:), RumBus.setRumHandler(_:), RumBus.drain()
@@ -39,18 +43,23 @@
 //        `delay` on its own, without activity (main or background queue).
 //
 //  `CurrentState.maskTag` is the constant "cxMask". `sessionStartTime` is epoch milliseconds.
-//  `kept` is the session's sampling decision (`SessionManager.isSessionSampledIn`).
+//  `kept` is the session's sampling decision (`SessionManager.isSessionSampledIn`). `domain` is the
+//  configured `CoralogixDomain`'s raw value (its base URL), `applicationName` the options' application.
+//  `ConfigUpdate` carries all four upload values and goes out only when one of them changes after init.
+//  Every init sends CurrentState to every subscriber, a subscriber that already had one included.
 //  The live instance is the most recently initialized one; any other instance publishes nothing, and
-//  nothing is published while RUM is not initialized. Flushing comes only from the app's own `flush()`;
-//  RUM's internal flushes (background, crash report) go through a path that does not publish.
+//  nothing is published while RUM is not initialized. Flushing goes out on every RUM flush: the app's
+//  `flush()`, the batch timer's export, the background flush and the crash-report flush.
 //
-//  Every test is marked RED-now (fails until the bus is implemented) or GUARD (states a property the
-//  implementation must not break). With no bus types in the module the whole file fails to compile:
-//  that is the RED state.
+//  Every test is marked RED-now (fails until the bus is reshaped) or GUARD (states a property the
+//  implementation must not break). Until the reshaped types exist the file does not compile: that is
+//  the RED state.
+//
+//  `Recorder.messages` leaves out Flushing, which the batch timer may now send at any moment; the
+//  Flushing tests read `Recorder.all`.
 //
 
 import XCTest
-import CrashReporter
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -78,7 +87,7 @@ final class RumBusTests: XCTestCase {
 
     // MARK: - CurrentState (sticky, first)
 
-    /// RED-now. A subscriber after init gets the live session's CurrentState first.
+    /// RED-now. A subscriber after init gets the live session's CurrentState first, with the upload config.
     func testSubscribeAfterInit_firstMessageIsCurrentStateOfTheLiveSession() {
         let sm = Self.sessionManager()
         let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
@@ -88,7 +97,7 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
 
         XCTAssertEqual(rec.messages.count, 1, "exactly the sticky CurrentState: \(rec.messages)")
-        guard case let .currentState(id, start, kept, idle, screen, maskTag)? = rec.messages.first else {
+        guard case let .currentState(id, start, kept, idle, maskTag, key, domain, proxy, app)? = rec.messages.first else {
             return XCTFail("first message must be CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(id, sm.currentSessionId)
@@ -96,26 +105,31 @@ final class RumBusTests: XCTestCase {
         Self.assertStartTime(start, of: sm)
         XCTAssertTrue(kept, "sample rate 100: the session is kept")
         XCTAssertFalse(idle)
-        XCTAssertNil(screen, "no view was set yet")
         XCTAssertEqual(maskTag, "cxMask")
+        XCTAssertEqual(key, "test-key")
+        XCTAssertEqual(domain, CoralogixDomain.US2.rawValue, "the domain's base URL")
+        XCTAssertNil(proxy, "no proxy configured")
+        XCTAssertEqual(app, "TestApp")
     }
 
-    /// RED-now. CurrentState carries the same url-masked name ViewChanged does.
-    func testSubscribeAfterSetView_currentStateCarriesTheMaskedScreen() {
-        let rum = CoralogixRum(options: Self.options())
+    /// RED-now. A configured proxy, another domain and key reach replay as configured.
+    func testCurrentState_carriesTheConfiguredProxyDomainAndKey() {
+        let options = CoralogixExporterOptions(coralogixDomain: .EU2, environment: "test", application: "ProxyApp",
+                                               version: "1.0", publicKey: "proxy-key",
+                                               proxyUrl: "https://proxy.example.com/rum")
+        let rum = CoralogixRum(options: options)
         defer { rum.shutdown() }
-        let raw = "Reset?token=abc"
-        let masked = Self.masked(raw)
-        XCTAssertNotEqual(masked, raw, "fixture must actually mask")
 
-        rum.setView(name: raw)
         let rec = subscribe()
         CoralogixRum.drainBus()
 
-        guard case let .currentState(_, _, _, _, screen, _)? = rec.messages.first else {
+        guard case let .currentState(_, _, _, _, _, key, domain, proxy, app)? = rec.messages.first else {
             return XCTFail("first message must be CurrentState, got \(rec.messages)")
         }
-        XCTAssertEqual(screen, masked)
+        XCTAssertEqual(key, "proxy-key")
+        XCTAssertEqual(domain, CoralogixDomain.EU2.rawValue)
+        XCTAssertEqual(proxy, "https://proxy.example.com/rum")
+        XCTAssertEqual(app, "ProxyApp")
     }
 
     /// RED-now. Replay can subscribe before RUM starts.
@@ -130,14 +144,15 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
 
         XCTAssertEqual(rec.messages.count, 1, "init delivers CurrentState only: \(rec.messages)")
-        guard case let .currentState(id, _, _, _, _, maskTag)? = rec.messages.first else {
+        guard case let .currentState(id, _, _, _, maskTag, key, _, _, _)? = rec.messages.first else {
             return XCTFail("first message after init must be CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(id, sm.currentSessionId)
         XCTAssertEqual(maskTag, "cxMask")
+        XCTAssertEqual(key, "test-key")
     }
 
-    /// RED-now. Nothing reaches a subscriber while RUM is shut down; the same subscriber gets CurrentState on re-init.
+    /// RED-now (compile). Nothing reaches a subscriber while RUM is shut down; the same subscriber gets CurrentState on re-init.
     func testSubscribeAfterShutdown_getsNothing() {
         let rum = CoralogixRum(options: Self.options())
         rum.shutdown()
@@ -155,8 +170,8 @@ final class RumBusTests: XCTestCase {
         }
     }
 
-    /// RED-now. A late subscriber's CurrentState carries the session as it stands now: the rotated id and
-    /// start time, then a sampled-out session gone idle.
+    /// RED-now (compile). A late subscriber's CurrentState carries the session as it stands now: the rotated id
+    /// and start time, then a sampled-out session gone idle.
     func testLateSubscriber_currentStateFollowsRotationSamplingAndIdle() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         defer { rum.shutdown() }
@@ -167,7 +182,7 @@ final class RumBusTests: XCTestCase {
         let late1 = subscribe()
         CoralogixRum.drainBus()
         XCTAssertEqual(late1.messages.count, 1, "\(late1.messages)")
-        guard case let .currentState(id1, start1, kept1, idle1, _, _)? = late1.messages.first else {
+        guard case let .currentState(id1, start1, kept1, idle1, _, _, _, _, _)? = late1.messages.first else {
             return XCTFail("expected CurrentState, got \(late1.messages)")
         }
         XCTAssertEqual(id1, sm.currentSessionId)
@@ -182,7 +197,7 @@ final class RumBusTests: XCTestCase {
         let late2 = subscribe()
         CoralogixRum.drainBus()
         XCTAssertEqual(late2.messages.count, 1, "\(late2.messages)")
-        guard case let .currentState(id2, start2, kept2, idle2, _, _)? = late2.messages.first else {
+        guard case let .currentState(id2, start2, kept2, idle2, _, _, _, _, _)? = late2.messages.first else {
             return XCTFail("expected CurrentState, got \(late2.messages)")
         }
         XCTAssertEqual(id2, sm.currentSessionId)
@@ -192,7 +207,7 @@ final class RumBusTests: XCTestCase {
         XCTAssertTrue(idle2, "the idle onset")
     }
 
-    /// RED-now. Subscribing never rotates the session, even one past max age.
+    /// RED-now (compile). Subscribing never rotates the session, even one past max age.
     func testSubscribe_neverRotatesTheSession() {
         let sm = Self.sessionManager()
         let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
@@ -205,15 +220,58 @@ final class RumBusTests: XCTestCase {
 
         XCTAssertEqual(sm.currentSessionId, id, "subscribing must not rotate")
         XCTAssertEqual(rec.messages.count, 1, "exactly one CurrentState: \(rec.messages)")
-        guard case let .currentState(sid, _, _, _, _, _)? = rec.messages.first else {
+        guard case let .currentState(sid, _, _, _, _, _, _, _, _)? = rec.messages.first else {
             return XCTFail("expected CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(sid, id)
     }
 
+    // MARK: - ConfigUpdate
+
+    /// RED-now. A new application name after init publishes one ConfigUpdate with all four values, and a
+    /// late subscriber's CurrentState carries the new name.
+    func testSetApplicationContext_newName_publishesOneConfigUpdate() {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.setApplicationContext(application: "Renamed", version: "2.0")
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(rec.messages, [.configUpdate(publicKey: "test-key", domain: CoralogixDomain.US2.rawValue,
+                                                    proxyUrl: nil, applicationName: "Renamed")])
+
+        let late = subscribe()
+        CoralogixRum.drainBus()
+        guard case let .currentState(_, _, _, _, _, key, _, _, app)? = late.messages.first else {
+            return XCTFail("expected CurrentState, got \(late.messages)")
+        }
+        XCTAssertEqual(app, "Renamed", "the sticky state follows the change")
+        XCTAssertEqual(key, "test-key")
+    }
+
+    /// RED-now (the non-vacuous half: a real change publishes). A call that changes none of the four values
+    /// (only the version) publishes nothing.
+    func testSetApplicationContext_sameName_publishesNothing() {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.setApplicationContext(application: "TestApp", version: "9.9.9")
+        CoralogixRum.drainBus()
+        XCTAssertEqual(rec.messages, [], "the application name did not change")
+
+        rum.setApplicationContext(application: "Other", version: "9.9.9")
+        rum.setApplicationContext(application: "Other", version: "10.0")
+        CoralogixRum.drainBus()
+        XCTAssertEqual(rec.messages, [.configUpdate(publicKey: "test-key", domain: CoralogixDomain.US2.rawValue,
+                                                    proxyUrl: nil, applicationName: "Other")],
+                       "one change, one ConfigUpdate")
+    }
+
     // MARK: - SessionChanged
 
-    /// RED-now. A session reset publishes one SessionChanged.
+    /// RED-now (compile). A session reset publishes one SessionChanged.
     func testCreateNewSession_publishesOneSessionChangedForTheNewSession() {
         let sm = Self.sessionManager()
         let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
@@ -229,7 +287,7 @@ final class RumBusTests: XCTestCase {
         XCTAssertNotEqual(sm.currentSessionId, oldId)
     }
 
-    /// RED-now. RUM's own max-age rotation publishes.
+    /// RED-now (compile). RUM's own max-age rotation publishes.
     func testMaxAgeExpiry_publishesSessionChangedWhenRumRotates() {
         let sm = Self.sessionManager()
         let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
@@ -246,14 +304,14 @@ final class RumBusTests: XCTestCase {
         Self.assertSessionChanged(rec.messages.first, sm: sm, kept: true, idle: false)
     }
 
-    /// RED-now. Sampled-out sessions publish too, with kept = the session's roll.
+    /// RED-now (compile). Sampled-out sessions publish too, with kept = the session's roll.
     func testSampling_keptFollowsEachSessionsRoll() {
         let sm = Self.sessionManager()
         let rum = CoralogixRum(options: Self.options(sampleRate: 0), sessionManager: sm)
         defer { rum.shutdown() }
         let rec = subscribe()
         CoralogixRum.drainBus()
-        guard case let .currentState(_, _, kept, _, _, _)? = rec.messages.first else {
+        guard case let .currentState(_, _, kept, _, _, _, _, _, _)? = rec.messages.first else {
             return XCTFail("first message must be CurrentState, got \(rec.messages)")
         }
         XCTAssertFalse(kept, "sample rate 0: the first session is sampled out")
@@ -274,8 +332,8 @@ final class RumBusTests: XCTestCase {
         Self.assertSessionChanged(rec.messages.first, sm: sm, kept: false, idle: false)
     }
 
-    /// RED-now. Idle is lazy in RUM, so a timed check
-    /// publishes `idle: true` with no further activity, same session id.
+    /// RED-now (compile). Idle is lazy in RUM, so a timed check publishes `idle: true` with no further
+    /// activity, same session id.
     func testIdleOnsetByTimer_publishesIdleTrueWithoutFurtherActivity() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         defer { rum.shutdown() }
@@ -292,7 +350,7 @@ final class RumBusTests: XCTestCase {
         Self.assertSessionChanged(rec.messages.first, sm: sm, kept: true, idle: true)
     }
 
-    /// RED-now. The idle check is armed at lastActivity + timeout, re-armed on activity and on every rotation.
+    /// RED-now (compile). The idle check is armed at lastActivity + timeout, re-armed on activity and on every rotation.
     func testIdleCheck_isArmedAtLastActivityPlusTimeout_onActivityAndOnRotation() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         defer { rum.shutdown() }
@@ -310,7 +368,7 @@ final class RumBusTests: XCTestCase {
         XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60, accuracy: 2)
     }
 
-    /// RED-now (the re-arm half). A check that runs before the session is idle publishes nothing and re-arms.
+    /// RED-now (compile). A check that runs before the session is idle publishes nothing and re-arms.
     func testIdleCheckRunningEarly_publishesNothing_andReArms() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         defer { rum.shutdown() }
@@ -326,7 +384,7 @@ final class RumBusTests: XCTestCase {
         XCTAssertEqual(arms.last?.delay ?? -1, 15 * 60 - 60, accuracy: 2)
     }
 
-    /// RED-now. Activity after idle starts a new session — one SessionChanged, idle false.
+    /// RED-now (compile). Activity after idle starts a new session — one SessionChanged, idle false.
     func testResumeAfterIdle_publishesOneSessionChangedForTheNewSession() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         defer { rum.shutdown() }
@@ -346,7 +404,42 @@ final class RumBusTests: XCTestCase {
         Self.assertSessionChanged(rec.messages.first, sm: sm, kept: true, idle: false)
     }
 
-    /// RED-now. Bus reads never rotate: an idle check on a session past max age reports that
+    /// RED-now (compile). A new session starts not idle whatever started it: an explicit new session and a
+    /// max-age rotation of an idle session both publish idle false, and a late subscriber's CurrentState agrees.
+    func testNewSessionFromAnIdleSession_alwaysStartsNotIdle() {
+        let (rum, sm, arms) = Self.rumWithIdleArms()
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+
+        sm.lastActivity = Date().addingTimeInterval(-(16 * 60))
+        arms.last?.check()
+        CoralogixRum.drainBus()
+        Self.assertSessionChanged(rec.messages.last, sm: sm, kept: true, idle: true)
+        rec.clear()
+
+        rum.createNewSession()
+        CoralogixRum.drainBus()
+        XCTAssertEqual(rec.messages.count, 1, "\(rec.messages)")
+        Self.assertSessionChanged(rec.messages.first, sm: sm, kept: true, idle: false)
+        rec.clear()
+
+        sm.lastActivity = Date().addingTimeInterval(-(16 * 60))
+        arms.last?.check()
+        Self.expire(sm)
+        _ = sm.getSessionMetadata() // RUM's rotating read
+        CoralogixRum.drainBus()
+        Self.assertSessionChanged(rec.messages.last, sm: sm, kept: true, idle: false)
+
+        let late = subscribe()
+        CoralogixRum.drainBus()
+        guard case let .currentState(id, _, _, idle, _, _, _, _, _)? = late.messages.first else {
+            return XCTFail("expected CurrentState, got \(late.messages)")
+        }
+        XCTAssertEqual(id, sm.currentSessionId)
+        XCTAssertFalse(idle, "the new session is not idle")
+    }
+
+    /// RED-now (compile). Bus reads never rotate: an idle check on a session past max age reports that
     /// session going idle; it does not rotate it.
     func testIdleCheckOnAnExpiredSession_doesNotRotate() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
@@ -368,9 +461,8 @@ final class RumBusTests: XCTestCase {
         XCTAssertTrue(idle)
     }
 
-    /// RED-now. The default `scheduleIdleCheck` really fires: with the idle timeout 0.2 s away, a rotation
-    /// re-arms the real check and `idle: true` arrives with no further activity. The expectation wait spins
-    /// the main run loop, so a default timer on the main queue or on a background queue both fire.
+    /// RED-now (compile). The default `scheduleIdleCheck` really fires: with the idle timeout 0.2 s away, a
+    /// rotation re-arms the real check and `idle: true` arrives with no further activity.
     func testDefaultIdleTimer_publishesIdleOnsetOnItsOwn() {
         let sm = Self.sessionManager()
         let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
@@ -395,7 +487,7 @@ final class RumBusTests: XCTestCase {
         XCTAssertTrue(idle)
     }
 
-    /// RED-now. No SessionChanged (and no duplicate) when nothing changed.
+    /// RED-now. No SessionChanged (and no duplicate) when nothing changed; views never reach the bus.
     func testNothingChanged_publishesNothing() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         defer { rum.shutdown() }
@@ -405,10 +497,9 @@ final class RumBusTests: XCTestCase {
         _ = rum.getSessionId
         _ = sm.getSessionMetadata()
         rum.setView(name: "Same")
-        rum.setView(name: "Same")
+        rum.setView(name: "Other")
         CoralogixRum.drainBus()
-        XCTAssertEqual(rec.messages, [.viewChanged(screen: "Same")], "only the first setView changed anything")
-        rec.clear()
+        XCTAssertEqual(rec.messages, [], "no screen travels on the bus")
 
         sm.lastActivity = Date().addingTimeInterval(-(16 * 60))
         let check = arms.last?.check
@@ -418,7 +509,24 @@ final class RumBusTests: XCTestCase {
         XCTAssertEqual(rec.messages.count, 1, "idle onset is published once: \(rec.messages)")
     }
 
-    /// RED-now (the non-vacuous half: the live manager does publish). Only the live session manager publishes.
+    /// RED-now (the non-vacuous half: a rotation right after does publish). Neither `setView` nor the
+    /// navigation notification UIKit/SwiftUI post publishes anything: no screen travels on the bus.
+    func testViewChanges_publishNothing() {
+        let sm = Self.sessionManager()
+        let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.setView(name: "Checkout")
+        NotificationCenter.default.post(name: .cxRumNotification, object: CXView(state: .notifyOnAppear, name: "Nav"))
+        rum.createNewSession()
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(rec.messages.count, 1, "only the rotation: \(rec.messages)")
+        Self.assertSessionChanged(rec.messages.first, sm: sm, kept: true, idle: false)
+    }
+
+    /// RED-now (compile; the non-vacuous half: the live manager does publish). Only the live session manager publishes.
     func testShutDownSessionManager_staysSilent() {
         let (rum, sm, arms) = Self.rumWithIdleArms()
         let rec = subscribe()
@@ -449,14 +557,14 @@ final class RumBusTests: XCTestCase {
         Self.assertSessionChanged(rec.messages.first, sm: sm2, kept: true, idle: false)
     }
 
-    /// RED-now (the non-vacuous half: the newest instance does publish). The live instance is
+    /// RED-now (compile; the non-vacuous half: the newest instance does publish). The live instance is
     /// the most recently initialized one; an older instance that was never shut down publishes nothing.
     /// This is also what isolates these tests from instances other test classes leave running: `setUp`'s
     /// init makes every such leftover older than the instance each test creates.
     func testOlderNeverShutDownInstance_staysSilent() {
         let sm1 = Self.sessionManager()
         let rum1 = CoralogixRum(options: Self.options(), sessionManager: sm1)
-        CoralogixRum.isInitialized = false // CX-71257: forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
+        CoralogixRum.isInitialized = false // forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
         let sm2 = Self.sessionManager()
         let rum2 = CoralogixRum(options: Self.options(), sessionManager: sm2)
         let rec = subscribeAndSkipCurrentState()
@@ -468,28 +576,25 @@ final class RumBusTests: XCTestCase {
 
         sm1.setupSessionMetadata()   // rotation on the older manager
         rum1.createNewSession()
-        rum1.setView(name: "Old")
+        rum1.setApplicationContext(application: "Old", version: "1")
         rum1.flush()
         CoralogixRum.drainBus()
-        XCTAssertEqual(rec.messages, [], "the older instance publishes nothing")
+        XCTAssertEqual(rec.all, [], "the older instance publishes nothing")
 
-        // Both instances observe the navigation notification; only the newest one publishes.
-        NotificationCenter.default.post(name: .cxRumNotification, object: CXView(state: .notifyOnAppear, name: "Shared"))
         rum2.createNewSession()
         CoralogixRum.drainBus()
-        guard rec.messages.count == 2 else { return XCTFail("one ViewChanged, one SessionChanged: \(rec.messages)") }
-        XCTAssertEqual(rec.messages[0], .viewChanged(screen: "Shared"))
-        Self.assertSessionChanged(rec.messages[1], sm: sm2, kept: true, idle: false)
+        XCTAssertEqual(rec.messages.count, 1, "one SessionChanged: \(rec.messages)")
+        Self.assertSessionChanged(rec.messages.first, sm: sm2, kept: true, idle: false)
     }
 
     /// RED-now. A newer init while an older instance still runs gives an existing subscriber exactly one
-    /// SessionChanged for the new instance's session, and no ShuttingDown.
-    func testNewerInitOverARunningInstance_givesExistingSubscriberOneSessionChanged() {
+    /// CurrentState for the new instance, and no ShuttingDown.
+    func testNewerInitOverARunningInstance_givesExistingSubscriberOneCurrentState() {
         let rum1 = CoralogixRum(options: Self.options())
         let rec = subscribeAndSkipCurrentState()
-        CoralogixRum.isInitialized = false // CX-71257: forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
+        CoralogixRum.isInitialized = false // forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
         let sm2 = Self.sessionManager()
-        let rum2 = CoralogixRum(options: Self.options(), sessionManager: sm2)
+        let rum2 = CoralogixRum(options: Self.options(application: "SecondApp"), sessionManager: sm2)
         defer {
             subscriptions.forEach { $0.cancel() }
             rum2.shutdown()
@@ -498,10 +603,15 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
 
         XCTAssertEqual(rec.messages.count, 1, "\(rec.messages)")
-        Self.assertSessionChanged(rec.messages.first, sm: sm2, kept: true, idle: false)
+        guard case let .currentState(id, _, _, _, _, _, _, _, app)? = rec.messages.first else {
+            return XCTFail("every init sends CurrentState, got \(rec.messages)")
+        }
+        XCTAssertEqual(id, sm2.currentSessionId)
+        XCTAssertEqual(app, "SecondApp")
     }
 
-    /// RED-now (fixture half: ShuttingDown) + GUARD (nothing after it). Nothing is published while RUM is not initialized.
+    /// RED-now (compile; fixture half: ShuttingDown) + GUARD (nothing after it). Nothing is published while RUM
+    /// is not initialized.
     func testNothingPublishedWhileNotInitialized() {
         let rec = subscribe() // setUp left RUM shut down
         let rum = CoralogixRum(options: Self.options())
@@ -511,60 +621,17 @@ final class RumBusTests: XCTestCase {
         rec.clear()
 
         rum.flush()
-        rum.setView(name: "AfterShutdown")
-        NotificationCenter.default.post(name: .cxRumNotification,
-                                        object: CXView(state: .notifyOnAppear, name: "AfterShutdownNav"))
+        rum.setApplicationContext(application: "AfterShutdown", version: "1")
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         rum.createNewSession()
         CoralogixRum.drainBus()
 
-        XCTAssertEqual(rec.messages, [], "no Flushing, ViewChanged or SessionChanged while RUM is down")
-    }
-
-    // MARK: - ViewChanged
-
-    /// RED-now. Masked name on the wire, dedup on the raw name, empty name ignored.
-    func testSetView_publishesMaskedName_dedupsOnRawName_ignoresEmpty() {
-        let rum = CoralogixRum(options: Self.options())
-        defer { rum.shutdown() }
-        let rec = subscribeAndSkipCurrentState()
-        let rawA = "Reset?token=abc", rawB = "Reset?token=xyz"
-        let masked = Self.masked(rawA)
-        XCTAssertNotEqual(masked, rawA, "fixture must actually mask")
-        XCTAssertEqual(Self.masked(rawB), masked, "fixture: the two raw names mask alike")
-
-        rum.setView(name: rawA)
-        rum.setView(name: rawA)   // same raw name: no change
-        rum.setView(name: rawB)   // different raw name, same masked name: a change
-        rum.setView(name: "")     // ignored
-        CoralogixRum.drainBus()
-
-        XCTAssertEqual(rec.messages, [.viewChanged(screen: masked), .viewChanged(screen: masked)])
-
-        let late = subscribe()
-        CoralogixRum.drainBus()
-        guard case let .currentState(_, _, _, _, screen, _)? = late.messages.first else {
-            return XCTFail("expected CurrentState, got \(late.messages)")
-        }
-        XCTAssertEqual(screen, masked, "the empty name left the sticky screen unchanged")
-    }
-
-    /// RED-now. Automatic navigation (the screen notification UIKit/SwiftUI post) publishes too.
-    func testNavigationNotification_publishesMaskedViewChanged() {
-        let rum = CoralogixRum(options: Self.options())
-        defer { rum.shutdown() }
-        let rec = subscribeAndSkipCurrentState()
-        let raw = "Nav?token=abc"
-
-        NotificationCenter.default.post(name: .cxRumNotification,
-                                        object: CXView(state: .notifyOnAppear, name: raw))
-        CoralogixRum.drainBus()
-
-        XCTAssertEqual(rec.messages, [.viewChanged(screen: Self.masked(raw))])
+        XCTAssertEqual(rec.all, [], "no Flushing, ConfigUpdate or SessionChanged while RUM is down")
     }
 
     // MARK: - ShuttingDown, Flushing
 
-    /// RED-now. ShuttingDown once, nothing from the teardown, sticky cleared.
+    /// RED-now (compile). ShuttingDown once, nothing from the teardown, sticky cleared.
     func testShutdown_publishesShuttingDownOnce_andClearsTheStickyState() {
         let rum = CoralogixRum(options: Self.options())
         let rec = subscribeAndSkipCurrentState()
@@ -576,27 +643,59 @@ final class RumBusTests: XCTestCase {
 
         let late = subscribe()
         CoralogixRum.drainBus()
-        XCTAssertEqual(late.messages, [])
+        XCTAssertEqual(late.all, [])
     }
 
-    /// RED-now. Only the app's own flush() publishes Flushing; RUM's internal flushes (background, crash report) do not.
-    func testFlushing_onAppFlushOnly() {
+    /// RED-now (compile). The app's own flush() publishes Flushing.
+    func testFlushing_onAppFlush() {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.flush()
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(rec.all, [.flushing])
+    }
+
+    /// RED-now. RUM's background flush publishes Flushing, at once (not on the batch timer's next tick).
+    func testFlushing_onBackgroundFlush() {
         let rum = CoralogixRum(options: Self.options())
         defer { rum.shutdown() }
         let rec = subscribeAndSkipCurrentState()
 
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         CoralogixRum.drainBus()
-        XCTAssertEqual(rec.messages, [], "the background flush is RUM's own, not the app's")
 
-        // A hybrid crash report flushes the batch queue internally.
+        XCTAssertTrue(rec.all.contains(.flushing), "the background flush is a RUM flush: \(rec.all)")
+    }
+
+    /// RED-now. The crash-report flush (a hybrid crash report flushes the batch queue) publishes Flushing, at once.
+    func testFlushing_onCrashReportFlush() {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+
         rum.reportError(message: "boom", stackTrace: [], errorType: "Fatal", isCrash: true)
         CoralogixRum.drainBus()
-        XCTAssertEqual(rec.messages, [], "the crash-report flush is RUM's own, not the app's")
 
-        rum.flush()
-        CoralogixRum.drainBus()
-        XCTAssertEqual(rec.messages, [.flushing])
+        XCTAssertTrue(rec.all.contains(.flushing), "the crash-report flush is a RUM flush: \(rec.all)")
+    }
+
+    /// RED-now. The batch timer's export is a RUM flush too: with an event queued and no flush() from the
+    /// app, Flushing arrives on its own within a few batch intervals.
+    func testFlushing_onTheBatchTimer() {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let flushed = expectation(description: "Flushing from the batch timer")
+        flushed.assertForOverFulfill = false
+        subscriptions.append(CoralogixRum.subscribe { message in
+            if message == .flushing { flushed.fulfill() }
+        })
+
+        rum.log(severity: .info, message: "queued-for-the-timer")
+
+        wait(for: [flushed], timeout: TimeInterval(Global.BatchSpan.scheduleDelay.rawValue) * 4)
     }
 
     // MARK: - Delivery
@@ -608,18 +707,18 @@ final class RumBusTests: XCTestCase {
         defer { rum.shutdown() }
         let rec = subscribeAndSkipCurrentState()
 
-        rum.setView(name: "A")
-        rum.setView(name: "B")
-        rum.setView(name: "C")
+        rum.setApplicationContext(application: "A", version: "1")
+        rum.setApplicationContext(application: "B", version: "1")
+        rum.setApplicationContext(application: "C", version: "1")
         rum.createNewSession()
         rum.flush()
         CoralogixRum.drainBus()
 
-        guard rec.messages.count == 5 else { return XCTFail("expected 5 messages, got \(rec.messages)") }
-        XCTAssertEqual(Array(rec.messages[0..<3]),
-                       [.viewChanged(screen: "A"), .viewChanged(screen: "B"), .viewChanged(screen: "C")])
-        Self.assertSessionChanged(rec.messages[3], sm: sm, kept: true, idle: false)
-        XCTAssertEqual(rec.messages[4], .flushing)
+        let all = rec.all
+        guard all.count == 5 else { return XCTFail("expected 5 messages, got \(all)") }
+        XCTAssertEqual(Array(all[0..<3]), ["A", "B", "C"].map(Self.configUpdate(app:)))
+        Self.assertSessionChanged(all[3], sm: sm, kept: true, idle: false)
+        XCTAssertEqual(all[4], .flushing)
     }
 
     /// RED-now. A blocked handler does not block RUM's caller (fire-and-forget).
@@ -630,15 +729,15 @@ final class RumBusTests: XCTestCase {
         let release = DispatchSemaphore(value: 0)
         let callerWasBlocked = Flag()
         subscriptions.append(CoralogixRum.subscribe { message in
-            guard message == .viewChanged(screen: "Blocking") else { return }
+            guard message == Self.configUpdate(app: "Blocking") else { return }
             entered.signal()
             // Times out only if RUM's caller is stuck waiting for this handler.
             if release.wait(timeout: .now() + 5) == .timedOut { callerWasBlocked.set() }
         })
 
-        rum.setView(name: "Blocking")
+        rum.setApplicationContext(application: "Blocking", version: "1")
         XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "the handler must run on the bus queue")
-        rum.setView(name: "Next")
+        rum.setApplicationContext(application: "Next", version: "1")
         rum.createNewSession()
         rum.flush()
         release.signal()
@@ -655,21 +754,22 @@ final class RumBusTests: XCTestCase {
         let done = DispatchSemaphore(value: 0)
         let inner = Recorder()
         subscriptions.append(CoralogixRum.subscribe { message in
-            guard message == .viewChanged(screen: "Reenter") else { return }
+            guard message == Self.configUpdate(app: "Reenter") else { return }
             let sub = CoralogixRum.subscribe { inner.record($0) }
             CoralogixRum.publish(.recordingStarted(sessionId: sm.currentSessionId ?? ""))
+            CoralogixRum.publish(.recordingStateChanged(sessionId: sm.currentSessionId ?? "", state: .start, reason: "api"))
             _ = sm.getSessionMetadata()
             _ = sm.isSessionSampledIn
             sub.cancel()
             done.signal()
         })
 
-        rum.setView(name: "Reenter")
+        rum.setApplicationContext(application: "Reenter", version: "1")
         XCTAssertEqual(done.wait(timeout: .now() + 5), .success, "the re-entrant handler never finished")
         drainWithTimeout()
     }
 
-    /// RED-now. Lock order (session → bus): handlers reading the session lock while RUM rotates do not deadlock.
+    /// RED-now (compile). Lock order (session → bus): handlers reading the session lock while RUM rotates do not deadlock.
     func testHandlersReadingTheSessionWhileRumRotates_doNotDeadlock() {
         let sm = Self.sessionManager()
         let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
@@ -701,46 +801,58 @@ final class RumBusTests: XCTestCase {
         let rec = Recorder()
         let sub = CoralogixRum.subscribe { rec.record($0) }
         CoralogixRum.drainBus()
-        XCTAssertEqual(rec.messages.count, 1, "fixture: the subscription was live (CurrentState)")
+        XCTAssertEqual(rec.all.count, 1, "fixture: the subscription was live (CurrentState)")
 
         sub.cancel()
-        rum.setView(name: "After")
+        rum.setApplicationContext(application: "After", version: "1")
         rum.createNewSession()
         rum.flush()
         CoralogixRum.drainBus()
 
-        XCTAssertEqual(rec.messages.count, 1, "nothing after cancel(): \(rec.messages)")
+        XCTAssertEqual(rec.all.count, 1, "nothing after cancel(): \(rec.all)")
     }
 
-    /// RED-now. An existing subscriber gets SessionChanged on re-init, a new one gets CurrentState.
-    func testReinitAfterShutdown_existingSubscriberGetsSessionChanged() {
+    /// RED-now. Re-init after shutdown gives an existing subscriber CurrentState (not SessionChanged), carrying
+    /// the new instance's session and config; a new subscriber gets the same.
+    func testReinitAfterShutdown_existingSubscriberGetsCurrentStateWithTheNewConfig() {
         let rec = subscribe()
         let sm1 = Self.sessionManager()
         let rum1 = CoralogixRum(options: Self.options(), sessionManager: sm1)
         rum1.shutdown()
         let sm2 = Self.sessionManager()
-        let rum2 = CoralogixRum(options: Self.options(), sessionManager: sm2)
+        let rum2 = CoralogixRum(options: CoralogixExporterOptions(coralogixDomain: .EU1, environment: "test",
+                                                                   application: "Reinit", version: "1.0",
+                                                                   publicKey: "key-2", proxyUrl: "https://proxy.two"),
+                                sessionManager: sm2)
         defer { rum2.shutdown() }
         CoralogixRum.drainBus()
 
-        guard rec.messages.count == 3 else { return XCTFail("expected CurrentState, ShuttingDown, SessionChanged: \(rec.messages)") }
+        guard rec.messages.count == 3 else { return XCTFail("expected CurrentState, ShuttingDown, CurrentState: \(rec.messages)") }
         guard case .currentState? = rec.messages.first else { return XCTFail("\(rec.messages)") }
         XCTAssertEqual(rec.messages[1], .shuttingDown)
-        Self.assertSessionChanged(rec.messages[2], sm: sm2, kept: true, idle: false)
+        guard case let .currentState(id, start, kept, idle, maskTag, key, domain, proxy, app) = rec.messages[2] else {
+            return XCTFail("re-init sends CurrentState to an existing subscriber, got \(rec.messages[2])")
+        }
+        XCTAssertEqual(id, sm2.currentSessionId)
+        Self.assertStartTime(start, of: sm2)
+        XCTAssertTrue(kept)
+        XCTAssertFalse(idle)
+        XCTAssertEqual(maskTag, "cxMask")
+        XCTAssertEqual(key, "key-2")
+        XCTAssertEqual(domain, CoralogixDomain.EU1.rawValue)
+        XCTAssertEqual(proxy, "https://proxy.two")
+        XCTAssertEqual(app, "Reinit")
 
         let late = subscribe()
         CoralogixRum.drainBus()
-        guard case let .currentState(id, _, _, _, _, _)? = late.messages.first else {
-            return XCTFail("a new subscriber gets CurrentState: \(late.messages)")
-        }
-        XCTAssertEqual(id, sm2.currentSessionId)
+        XCTAssertEqual(late.messages, [rec.messages[2]], "a new subscriber gets the same CurrentState")
     }
 
     /// GUARD (RED-now by compile only). Replay → RUM with no RUM handler is dropped.
     func testPublishWithNoRumHandler_isDroppedWithoutCrashing() {
         let messages: [ReplayToRum] = [
             .recordingStarted(sessionId: "s"),
-            .recordingStopped(sessionId: "s"),
+            .recordingStateChanged(sessionId: "s", state: .stop, reason: "api"),
             .screenshotTaken(screenshotId: "shot", sessionId: "s", timestamp: 1),
             .replaySettings(settings: ["a": .string("x"), "b": .number(1), "c": .bool(true), "d": .null])
         ]
@@ -757,7 +869,7 @@ final class RumBusTests: XCTestCase {
 
     // MARK: - Real rotation on the simulator
 
-    /// RED-now. A subscriber records a real session rotation driven through RUM's own
+    /// RED-now (compile). A subscriber records a real session rotation driven through RUM's own
     /// SessionManager (the launch manager, the tap notification RUM observes).
     func testRealSessionRotation_fromATapAfterIdle_isRecordedBySubscriber() {
         let rum = CoralogixRum(options: Self.options())
@@ -782,6 +894,33 @@ final class RumBusTests: XCTestCase {
         XCTAssertFalse(idle)
     }
 
+    /// GUARD. A message already queued for a subscription is not delivered once it is cancelled.
+    func testCancel_dropsAMessageAlreadyQueued() {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        subscriptions.append(CoralogixRum.subscribe { message in
+            guard message == Self.configUpdate(app: "Hold") else { return }
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        })
+        let second = Recorder()
+        let secondSub = CoralogixRum.subscribe { second.record($0) }
+        subscriptions.append(secondSub)
+        CoralogixRum.drainBus()
+        second.clear()
+
+        rum.setApplicationContext(application: "Hold", version: "1")   // the first handler now holds the bus queue
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "fixture: the bus queue is held")
+        rum.setApplicationContext(application: "Queued", version: "1") // queued behind it, for both subscriptions
+        secondSub.cancel()
+        release.signal()
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(second.all, [], "a cancelled subscription got a message queued before cancel()")
+    }
+
     // MARK: - Helpers
 
     private func subscribe() -> Recorder {
@@ -794,8 +933,8 @@ final class RumBusTests: XCTestCase {
     private func subscribeAndSkipCurrentState(file: StaticString = #filePath, line: UInt = #line) -> Recorder {
         let rec = subscribe()
         CoralogixRum.drainBus()
-        if case .currentState? = rec.messages.first {} else {
-            XCTFail("expected the sticky CurrentState first, got \(rec.messages)", file: file, line: line)
+        if case .currentState? = rec.all.first {} else {
+            XCTFail("expected the sticky CurrentState first, got \(rec.all)", file: file, line: line)
         }
         rec.clear()
         return rec
@@ -810,11 +949,16 @@ final class RumBusTests: XCTestCase {
         wait(for: [drained], timeout: 10) // a deadlocked bus queue never drains
     }
 
-    private static func options(sampleRate: Int = 100) -> CoralogixExporterOptions {
+    /// The ConfigUpdate `options()` produces after `setApplicationContext(application: app, …)`.
+    private static func configUpdate(app: String) -> RumToReplay {
+        .configUpdate(publicKey: "test-key", domain: CoralogixDomain.US2.rawValue, proxyUrl: nil, applicationName: app)
+    }
+
+    private static func options(sampleRate: Int = 100, application: String = "TestApp") -> CoralogixExporterOptions {
         CoralogixExporterOptions(coralogixDomain: .US2,
                                  userContext: nil,
                                  environment: "test",
-                                 application: "TestApp",
+                                 application: application,
                                  version: "1.0.0",
                                  publicKey: "test-key",
                                  ignoreUrls: [],
@@ -838,10 +982,6 @@ final class RumBusTests: XCTestCase {
         sm.scheduleIdleCheck = { delay, check in arms.append(delay, check) }
         sm.updateActivityTime()
         return (rum, sm, arms)
-    }
-
-    private static func masked(_ raw: String) -> String {
-        UrlMasker.Masker(UrlMaskingOptions()).maskViewName(raw)
     }
 
     private static func expire(_ sm: SessionManager) {
@@ -869,12 +1009,14 @@ final class RumBusTests: XCTestCase {
     }
 }
 
+/// Every message, and (`messages`) every one but Flushing, which the batch timer may send at any time.
 private final class Recorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [RumToReplay] = []
     func record(_ message: RumToReplay) { lock.lock(); recorded.append(message); lock.unlock() }
     func clear() { lock.lock(); recorded = []; lock.unlock() }
-    var messages: [RumToReplay] { lock.lock(); defer { lock.unlock() }; return recorded }
+    var all: [RumToReplay] { lock.lock(); defer { lock.unlock() }; return recorded }
+    var messages: [RumToReplay] { all.filter { $0 != .flushing } }
 }
 
 private final class IdleArms: @unchecked Sendable {
@@ -892,110 +1034,4 @@ private final class Flag: @unchecked Sendable {
     private var flag = false
     func set() { lock.lock(); flag = true; lock.unlock() }
     var value: Bool { lock.lock(); defer { lock.unlock() }; return flag }
-}
-
-// MARK: - Internal flushes and cancel on a queued message
-
-extension RumBusTests {
-
-    /// GUARD. Recovering a stored crash, a stored fatal hang and a held React Native fatal each force an
-    /// internal flush; none of them is the app's flush, so none publishes Flushing.
-    func testCrashAndFatalRecoveryFlushes_publishNoFlushing() throws {
-        let store = CrashDeliveryStore.temporary()
-        let session = StoredCrashRecord.Session(id: "S1", creationDate: 1_700_000_000, sampledIn: true)
-        // A stored native crash in S1.
-        let reporter = try XCTUnwrap(PLCrashReporter(configuration: PLCrashReporterConfig(signalHandlerType: .BSD,
-                                                                                         symbolicationStrategy: [])))
-        reporter.customData = Data(#"{"v":1,"session":{"session_id":"S1","session_creation_time":1700000000000,"is_session_sampled_in":true}}"#.utf8)
-        let report = try ANRThreads.withLiveReportLock { try reporter.generateLiveReportAndReturnError() }
-        let crash = CrashReportMapper.map(PLCrashReportReader(report: try PLCrashReport(data: report)))
-        try FileManager.default.createDirectory(at: store.copiesDirectory, withIntermediateDirectories: true)
-        try report.write(to: store.copiesDirectory.appendingPathComponent("\(crash.crashId).plcrash"))
-        // A fatal hang in S1, of an earlier launch.
-        store.writeHangMarker(HangMarker(detectedAt: Date(timeIntervalSinceNow: -60), pid: 4242, processStartTime: nil,
-                                         session: session,
-                                         threads: CrashReportMapper.watchdogThreadsJSON([CrashThread(number: 0, crashed: true, frames: [])]),
-                                         liveDelivered: false))
-        // A React Native fatal held by an earlier process, never delivered live.
-        XCTAssertTrue(store.storeJsFatal(HeldJsFatal(crashId: HeldJsFatal.crashIdPrefix + UUID().uuidString,
-                                                     process: ProcessIdentity(pid: 2, startSecond: 2),
-                                                     crashTime: Date(timeIntervalSinceNow: -60),
-                                                     session: session,
-                                                     fields: ErrorFields(domain: "", message: "undefined is not a function",
-                                                                         isCrash: true, errorType: "TypeError"),
-                                                     liveDelivered: nil)))
-
-        let manager = SessionManager(snapshotStore: .relaunched(after: SessionSnapshotRecord(
-            sessionId: "S1", errorCount: 0, viewCount: 1, actionCount: 0, hasRecording: false, viewName: "Home",
-            viewNumber: 0, appName: "TestApp", appVersion: "1.0", osVersion: "17.0")))
-        manager.lastLaunchSession = nil
-        let rum = CoralogixRum(options: makeSamplingOptions(sampleRate: 100, exclude: []), sessionManager: manager)
-        defer { rum.shutdown() }
-        let uploader = RecordingUploader()
-        rum.crashDeliveryStore = store
-        rum.ownProcess = ProcessIdentity(pid: 1, startSecond: 1)
-        try XCTUnwrap(rum.coralogixExporter).spanUploader = uploader
-        let clock = ManualDeliveryClock()
-        let scheduler = CrashDeliveryScheduler(store: store, sender: rum, clock: clock,
-                                               backgroundTasks: FakeBackgroundTasks(), isOnline: { true })
-        rum.crashDeliveryScheduler = scheduler
-        let rec = subscribeAndSkipCurrentState()
-
-        rum.recoverPendingCrashes()
-        let recovered = expectation(description: "recovery complete")
-        rum.completeCrashRecovery { recovered.fulfill() }
-        scheduler.waitUntilAnswered()
-        while let next = clock.nextDate {
-            clock.advance(to: next)
-            scheduler.waitUntilAnswered()
-        }
-        wait(for: [recovered], timeout: 10)
-        CoralogixRum.drainBus()
-
-        XCTAssertEqual(uploader.crashCount, 3, "fixture: the crash, the hang and the JS fatal were each sent")
-        XCTAssertFalse(rec.messages.contains(.flushing), "an internal flush published Flushing: \(rec.messages)")
-    }
-
-    /// GUARD. A message already queued for a subscription is not delivered once it is cancelled.
-    func testCancel_dropsAMessageAlreadyQueued() {
-        let rum = CoralogixRum(options: Self.options())
-        defer { rum.shutdown() }
-        let entered = DispatchSemaphore(value: 0)
-        let release = DispatchSemaphore(value: 0)
-        subscriptions.append(CoralogixRum.subscribe { message in
-            guard message == .viewChanged(screen: "Hold") else { return }
-            entered.signal()
-            _ = release.wait(timeout: .now() + 5)
-        })
-        let second = Recorder()
-        let secondSub = CoralogixRum.subscribe { second.record($0) }
-        subscriptions.append(secondSub)
-        CoralogixRum.drainBus()
-        second.clear()
-
-        rum.setView(name: "Hold")      // the first subscription's handler now holds the bus queue
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "fixture: the bus queue is held")
-        rum.setView(name: "Queued")    // queued behind it, for both subscriptions
-        secondSub.cancel()
-        release.signal()
-        CoralogixRum.drainBus()
-
-        XCTAssertEqual(second.messages, [], "a cancelled subscription got a message queued before cancel()")
-    }
-}
-
-/// Counts the crash events RUM sends; answers every request as delivered.
-private final class RecordingUploader: SpanUploading, @unchecked Sendable {
-    private let lock = NSLock()
-    private var crashes = 0
-    var crashCount: Int { lock.lock(); defer { lock.unlock() }; return crashes }
-
-    func upload(_ spans: [[String: Any]], endPoint: String, kind: SpanUploadKind) -> SpanUploadResult {
-        let sent = spans.filter { event in
-            let cxRum = (event[Keys.text.rawValue] as? [String: Any])?[Keys.cxRum.rawValue] as? [String: Any]
-            return (cxRum?[Keys.errorContext.rawValue] as? [String: Any])?[Keys.isCrash.rawValue] as? Bool == true
-        }.count
-        lock.lock(); crashes += sent; lock.unlock()
-        return .delivered
-    }
 }

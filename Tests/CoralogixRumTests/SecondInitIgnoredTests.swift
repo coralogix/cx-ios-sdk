@@ -13,7 +13,7 @@
 //     context's session to it (probed: the live id was replaced by the orphan's), so a default argument
 //     evaluated before the guard would misfile the live session's crashes. Call sites stay source-compatible.
 //  2. The guard is the FIRST statement of `init` (N1 + N4). Check and claim are ONE hold of the existing
-//     `liveInstanceLock` (not a call to `getConfig()`, which takes the same non-reentrant lock):
+//     `liveInstanceLock` :
 //         liveInstanceLock.lock()
 //         let busy = (isInitialized && liveInstance != nil) || initClaimed
 //         if !busy { initClaimed = true }
@@ -22,7 +22,7 @@
 //         defer { liveInstanceLock.lock(); initClaimed = false; liveInstanceLock.unlock() }
 //     with `private static var initClaimed = false` (guarded by `liveInstanceLock`). The claim is released by the
 //     `defer`, i.e. after `attachBus` has set `liveInstance`, and also when startup returns early. No lock is held
-//     across startup for the claim; `getConfig()` is unchanged; init and `shutdown()` are serialized by the
+//     across startup for the claim; init and `shutdown()` are serialized by the
 //     lifecycle lock (item 5). Racing inits take the lifecycle lock in turn; the losers are inert.
 //     Nothing before the guard runs: no `mobileSDK` write, no `Log.isDebug` write, no session manager, exporter,
 //     tracer provider, swizzle, instrumentation, crash recovery, bus handler or `liveInstance` change. The warning
@@ -44,7 +44,7 @@
 //     Android's `@Synchronized` initialize/shutdown. Sanctioned: ONE new `private static let` lock in
 //     `CoralogixRum.swift` (NSRecursiveLock — Android's `synchronized` is re-entrant), taken first and held across
 //     the WHOLE `init` body (inert return included) and the WHOLE `shutdown()` (its bounded 5 s wait included).
-//     Never taken by `getConfig()`; `liveInstanceLock`, `initClaimed` and the claim stay as they are. Whoever takes
+//     `liveInstanceLock`, `initClaimed` and the claim stay as they are. Whoever takes
 //     the lock first runs first: a shutdown racing an init waits for it and the SDK ends OFF; an init racing a
 //     shutdown runs after it and ends LIVE with its own options. Never the zombie: a non-inert instance whose
 //     `isInitialized` is false because a shutdown that started before it finished after it.
@@ -90,11 +90,11 @@ final class SecondInitIgnoredTests: XCTestCase {
 
     // MARK: - The live SDK is unchanged
 
-    /// RED-now: today the second init supersedes the first, so getConfig returns "Second".
-    func testSecondInitWhileLive_getConfigKeepsTheFirstOptions() throws {
+    /// RED-now: today the second init supersedes the first, so the live options are "Second".
+    func testSecondInitWhileLive_liveOptionsStayTheFirst() throws {
         start(Self.options(application: "First", key: "key-1"))
         start(Self.options(application: "Second", key: "key-2"))
-        let config = try XCTUnwrap(CoralogixRum.getConfig())
+        let config = try XCTUnwrap(Self.liveConfig())
         XCTAssertEqual(config.application, "First")
         XCTAssertEqual(config.publicKey, "key-1")
     }
@@ -205,7 +205,7 @@ final class SecondInitIgnoredTests: XCTestCase {
         inert.shutdown()
         CoralogixRum.drainBus()
 
-        let config = try XCTUnwrap(CoralogixRum.getConfig(), "the inert shutdown must not stop the live SDK")
+        let config = try XCTUnwrap(Self.liveConfig(), "the inert shutdown must not stop the live SDK")
         XCTAssertEqual(config.application, "First")
         XCTAssertNil(config.labels?["from"])
         XCTAssertNil(config.userContext)
@@ -286,7 +286,7 @@ final class SecondInitIgnoredTests: XCTestCase {
                 XCTAssertNil(racer.sessionManager, "round \(round)")
             }
             XCTAssertTrue(CoralogixRum.liveInstance === winner, "round \(round)")
-            XCTAssertEqual(CoralogixRum.getConfig()?.application, winner.options?.application, "round \(round)")
+            XCTAssertEqual(Self.liveConfig()?.application, winner.options?.application, "round \(round)")
             XCTAssertTrue((OpenTelemetry.instance.tracerProvider as AnyObject) === winner.tracerProviderSdk, "round \(round)")
             XCTAssertEqual(logger.entries.filter { $0.message == Self.warning }.count, n - 1, "round \(round)")
             XCTAssertEqual(rec.messages.filter { if case .currentState = $0 { return true }; return false }.count, 1,
@@ -351,14 +351,14 @@ final class SecondInitIgnoredTests: XCTestCase {
         let first = start(Self.options(application: "First"))
         start(Self.options(application: "Ignored"))
         first.shutdown()
-        XCTAssertNil(CoralogixRum.getConfig(), "fixture: shut down")
+        XCTAssertNil(Self.liveConfig(), "fixture: shut down")
 
         let next = start(Self.options(application: "Next", key: "key-n"))
 
         XCTAssertTrue(next.isInitialized)
         XCTAssertTrue(CoralogixRum.liveInstance === next)
         XCTAssertNotNil(next.coralogixExporter)
-        let config = try XCTUnwrap(CoralogixRum.getConfig())
+        let config = try XCTUnwrap(Self.liveConfig())
         XCTAssertEqual(config.application, "Next")
         XCTAssertEqual(config.publicKey, "key-n")
     }
@@ -378,7 +378,7 @@ final class SecondInitIgnoredTests: XCTestCase {
         let next = start(Self.options(application: "Next"))
 
         XCTAssertTrue(next.isInitialized)
-        XCTAssertEqual(try XCTUnwrap(CoralogixRum.getConfig()).application, "Next")
+        XCTAssertEqual(try XCTUnwrap(Self.liveConfig()).application, "Next")
     }
 
     // MARK: - Helpers
@@ -424,6 +424,15 @@ final class SecondInitIgnoredTests: XCTestCase {
 
     private static func crashContextSessionId() -> String? {
         (CRXCrashContext.sections[Keys.crashContextSession.rawValue] as? [String: Any])?[Keys.sessionId.rawValue] as? String
+    }
+
+    /// The options the live SDK runs with, nil while RUM is down. The public getter is gone; replay gets
+    /// these values on the bus instead.
+    static func liveConfig() -> CoralogixExporterOptions? {
+        CoralogixRum.liveInstanceLock.lock()
+        let live = CoralogixRum.isInitialized ? CoralogixRum.liveInstance : nil
+        CoralogixRum.liveInstanceLock.unlock()
+        return live?.options
     }
 
     private func subscribeAndSkipCurrentState(file: StaticString = #filePath, line: UInt = #line) -> BusRecorder {
@@ -479,8 +488,8 @@ extension SecondInitIgnoredTests {
             XCTAssertTrue(new.isInitialized,
                           "round \(round): zombie — non-inert (exporter: \(new.coralogixExporter != nil)) but switched off")
             XCTAssertTrue(CoralogixRum.liveInstance === new, "round \(round)")
-            XCTAssertEqual(CoralogixRum.getConfig()?.application, "New-\(round)", "round \(round)")
-            XCTAssertEqual(CoralogixRum.getConfig()?.publicKey, "key-\(round)", "round \(round)")
+            XCTAssertEqual(Self.liveConfig()?.application, "New-\(round)", "round \(round)")
+            XCTAssertEqual(Self.liveConfig()?.publicKey, "key-\(round)", "round \(round)")
             new.shutdown()
             CoralogixRum.isInitialized = false // a failed round must not leave the next one live
         }
@@ -514,14 +523,14 @@ extension SecondInitIgnoredTests {
 
             // Shutdown first: the init runs after it and is live with its own options.
             let live = new.isInitialized && CoralogixRum.liveInstance === new
-                && CoralogixRum.getConfig()?.application == "New-\(round)"
+                && Self.liveConfig()?.application == "New-\(round)"
             // Init first: it is ignored (inert), then the shutdown turns the SDK off.
             let off = !new.isInitialized && new.coralogixExporter == nil && new.sessionManager == nil
-                && !CoralogixRum.isInitialized && CoralogixRum.liveInstance == nil && CoralogixRum.getConfig() == nil
+                && !CoralogixRum.isInitialized && CoralogixRum.liveInstance == nil && Self.liveConfig() == nil
             if live { counts.live += 1 } else if off { counts.off += 1 }
             XCTAssertTrue(live || off, "round \(round): undefined end state — new.isInitialized \(new.isInitialized), "
                           + "inert \(new.coralogixExporter == nil), global \(CoralogixRum.isInitialized), "
-                          + "live is new \(CoralogixRum.liveInstance === new), config \(String(describing: CoralogixRum.getConfig()?.application))")
+                          + "live is new \(CoralogixRum.liveInstance === new), config \(String(describing: Self.liveConfig()?.application))")
             new.shutdown()
             CoralogixRum.isInitialized = false
         }
@@ -564,7 +573,7 @@ extension SecondInitIgnoredTests {
             XCTAssertFalse(a.isInitialized, "round \(round)")
             XCTAssertFalse(CoralogixRum.isInitialized, "round \(round)")
             XCTAssertNil(CoralogixRum.liveInstance, "round \(round)")
-            XCTAssertNil(CoralogixRum.getConfig(), "round \(round)")
+            XCTAssertNil(Self.liveConfig(), "round \(round)")
             XCTAssertTrue(initReturnedFirst.isSet, "round \(round): the shutdown returned before the init it raced")
         }
     }

@@ -18,15 +18,25 @@
 //    `CoralogixRum.drainBus()`, `CoralogixExporter.export(spans:explicitTimeout:)`, `flush()`,
 //    `setNetworkRequestContext(dictionary:)` and `URLSession`.
 //
+//  The reshaped bus types are sanctioned in `RumBusTests.swift` (`recordingStateChanged` replaces
+//  `recordingStopped`; `currentState` carries the upload config and no screen). `InternalContext.data` may
+//  hold a plain string as well as an object (the recording log's `data` is the bare reason string).
+//
 //  WIRE SHAPES these tests pin:
 //    screenshot event: `event_context.type == "screenshot"`, `screenshot_context.screenshotId` is the
-//        message's id, `screenshot_context.segmentTimestamp` and `cx_rum.timestamp` are the message's
-//        `timestamp` (epoch ms), no `page` key; `session_context.sessionId` is RUM's current session,
-//        `view_context.view` its current view.
-//    replay settings: `event_context.type == "internal"`, `internal_context.event == "replay_settings"`,
-//        `internal_context.data` is the flat settings map (string -> String, number -> Double,
-//        bool -> Bool, null -> NSNull). The startup event keeps `internal_context.event == "init"`.
-//    hasRecording: `session_context.hasRecording`, read against the event's own session id.
+//        message's id, `screenshot_context.isManual` is always true, `screenshot_context.segmentTimestamp`
+//        and `cx_rum.timestamp` are the message's `timestamp` (epoch ms), no `page` key;
+//        `session_context.sessionId` is the message's session when that is RUM's current or previous one
+//        (anything else is dropped), and the event is dropped when that session is sampled out.
+//    recording log: `RecordingStateChanged` gives one `event_context.type == "internal"` event, severity
+//        info, `internal_context.event` `"recording-start"` / `"recording-stop"`, `internal_context.data`
+//        the bare reason string, under RUM's current session whatever the message's session id.
+//    replay settings: `event_context.type == "internal"`, `internal_context.event == "session_replay_init"`,
+//        `internal_context.data` is the settings object as sent (string -> String, number -> number,
+//        bool -> Bool). Not sent in a sampled-out session. The startup event keeps `"init"`.
+//    hasRecording: `session_context.hasRecording`, read against the event's own session id. RUM keeps it for
+//        the current and the previous session, accepts a late RecordingStarted for the previous one, keeps it
+//        across a re-init, and persists it so an event of that session on a later launch still carries it.
 //    internal header: `X-Coralogix-Internal: 1`, name matched case-insensitively; hybrid `request_headers`
 //        checked as a dictionary and as a JSON string (a string that does not parse carries no header).
 //
@@ -119,7 +129,7 @@ final class ReplayMessagesTests: XCTestCase {
     /// RED-now. With an older instance never shut down, only the live (newest) instance handles: one event, not two.
     func testOnlyTheLiveInstanceHandles() throws {
         let (older, olderUploader) = try start()
-        CoralogixRum.isInitialized = false // CX-71257: forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
+        CoralogixRum.isInitialized = false // forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
         let (newer, newerUploader) = try start()
         let sessionId = try XCTUnwrap(newer.sessionManager?.currentSessionId)
 
@@ -133,11 +143,12 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertEqual(all.filter { Self.screenshotId(of: $0) == "live-only" }.count, 1, "handled by more than one instance")
     }
 
-    /// RED-now. A screenshot naming the older, superseded instance's session is not RUM's current session: nothing.
+    /// GUARD. A screenshot naming the older, superseded instance's session is neither the live instance's
+    /// current nor its previous session: nothing.
     func testOlderInstancesSession_screenshotIsNotHandled() throws {
         let (older, olderUploader) = try start()
         let olderSession = try XCTUnwrap(older.sessionManager?.currentSessionId)
-        CoralogixRum.isInitialized = false // CX-71257: forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
+        CoralogixRum.isInitialized = false // forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
         let (newer, newerUploader) = try start()
         let newerSession = try XCTUnwrap(newer.sessionManager?.currentSessionId)
         XCTAssertNotEqual(olderSession, newerSession, "fixture: two sessions")
@@ -156,16 +167,16 @@ final class ReplayMessagesTests: XCTestCase {
     /// RED-now. With two instances started, ReplaySettings is reported once, by the newer (live) instance.
     func testReplaySettings_twoInstances_reportedOnceByTheLiveOne() throws {
         let (older, olderUploader) = try start()
-        CoralogixRum.isInitialized = false // CX-71257: forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
+        CoralogixRum.isInitialized = false // forces a second live instance (otherwise unreachable) so the bus's live-instance check stays covered
         let (newer, newerUploader) = try start()
 
-        CoralogixRum.publish(.replaySettings(settings: ["mode": .string("two-instances")]))
+        CoralogixRum.publish(.replaySettings(settings: Self.settings))
         CoralogixRum.drainBus()
 
-        _ = try awaitEvent(newer, newerUploader, "replay_settings") { Self.internalEventName(of: $0) == "replay_settings" }
+        _ = try awaitEvent(newer, newerUploader, "session_replay_init") { Self.internalEventName(of: $0) == "session_replay_init" }
         older.flush()
         newer.flush()
-        let isSettings: ([String: Any]) -> Bool = { Self.internalEventName(of: $0) == "replay_settings" }
+        let isSettings: ([String: Any]) -> Bool = { Self.internalEventName(of: $0) == "session_replay_init" }
         XCTAssertEqual(olderUploader.cxRumPayloads().filter(isSettings).count, 0, "the superseded instance reported it")
         XCTAssertEqual(newerUploader.cxRumPayloads().filter(isSettings).count, 1, "reported once")
     }
@@ -187,19 +198,30 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertEqual(Self.hasRecording(of: log), true)
     }
 
-    /// RED-now. RecordingStopped ends the recording but never clears the flag.
-    func testRecordingStopped_doesNotClearHasRecording() throws {
+    /// RED-now (compile). A recording stop never clears the flag: only RecordingStarted touches it.
+    func testRecordingStop_doesNotClearHasRecording() throws {
         let (rum, uploader) = try start()
         let sessionId = try XCTUnwrap(rum.sessionManager?.currentSessionId)
 
         CoralogixRum.publish(.recordingStarted(sessionId: sessionId))
-        CoralogixRum.publish(.recordingStopped(sessionId: sessionId))
+        CoralogixRum.publish(.recordingStateChanged(sessionId: sessionId, state: .stop, reason: "api"))
         CoralogixRum.drainBus()
 
         XCTAssertEqual(try exportedHasRecording(sessionId, rum, uploader), true)
     }
 
-    /// GUARD. A RecordingStarted naming a session that is not RUM's current one is ignored.
+    /// GUARD. A recording start logs, but hasRecording waits for RecordingStarted (the first upload).
+    func testRecordingStateStart_doesNotSetHasRecording() throws {
+        let (rum, uploader) = try start()
+        let sessionId = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+
+        CoralogixRum.publish(.recordingStateChanged(sessionId: sessionId, state: .start, reason: "auto-start"))
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(try exportedHasRecording(sessionId, rum, uploader), false)
+    }
+
+    /// GUARD. A RecordingStarted naming neither RUM's current nor its previous session is ignored.
     func testRecordingStarted_foreignSession_isIgnored() throws {
         let (rum, uploader) = try start()
         let sessionId = try XCTUnwrap(rum.sessionManager?.currentSessionId)
@@ -211,8 +233,9 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertEqual(try exportedHasRecording("not-a-rum-session", rum, uploader), false)
     }
 
-    /// RED-now. A RecordingStarted for the previous session arriving after rotation is ignored at receipt.
-    func testRecordingStarted_forThePreviousSessionAfterRotation_isIgnored() throws {
+    /// RED-now. A late RecordingStarted for the previous session, arriving after rotation, is accepted: that
+    /// session's events not yet exported carry the flag; the current session's do not.
+    func testRecordingStarted_forThePreviousSessionAfterRotation_isAccepted() throws {
         let (rum, uploader) = try start()
         let first = try XCTUnwrap(rum.sessionManager?.currentSessionId)
         rum.createNewSession()
@@ -222,12 +245,27 @@ final class ReplayMessagesTests: XCTestCase {
         CoralogixRum.publish(.recordingStarted(sessionId: first))
         CoralogixRum.drainBus()
 
-        XCTAssertEqual(try exportedHasRecording(first, rum, uploader), false, "the old session was not current at receipt")
-        XCTAssertEqual(try exportedHasRecording(second, rum, uploader), false)
-        // Non-vacuous: the current session's message is handled.
+        XCTAssertEqual(try exportedHasRecording(first, rum, uploader), true, "the previous session recorded")
+        XCTAssertEqual(try exportedHasRecording(second, rum, uploader), false, "the current session has not")
+    }
+
+    /// GUARD (the non-vacuous half: the previous session is accepted). Two rotations later the first session is
+    /// neither current nor previous: its late RecordingStarted is dropped.
+    func testRecordingStarted_forASessionTwoRotationsBack_isDropped() throws {
+        let (rum, uploader) = try start()
+        let first = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        rum.createNewSession()
+        let second = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        rum.createNewSession()
+        let third = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        XCTAssertEqual(Set([first, second, third]).count, 3, "fixture: three sessions")
+
+        CoralogixRum.publish(.recordingStarted(sessionId: first))
         CoralogixRum.publish(.recordingStarted(sessionId: second))
         CoralogixRum.drainBus()
-        XCTAssertEqual(try exportedHasRecording(second, rum, uploader), true)
+
+        XCTAssertEqual(try exportedHasRecording(first, rum, uploader), false, "two rotations back")
+        XCTAssertEqual(try exportedHasRecording(second, rum, uploader), true, "the previous session")
     }
 
     /// RED-now. After rotation a late event of the recorded session still carries true; the new session's carries false.
@@ -263,8 +301,8 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertEqual(try exportedHasRecording(ids[2], rum, uploader), true, "the current session")
     }
 
-    /// RED-now. Re-init clears the memory: an event naming the recorded session reports false afterwards.
-    func testReinit_clearsTheRecordingMemory() throws {
+    /// RED-now. A re-init keeps the memory: an event naming the session recorded before it still reports true.
+    func testReinit_keepsTheRecordingMemory() throws {
         let (first, firstUploader) = try start()
         let sessionId = try XCTUnwrap(first.sessionManager?.currentSessionId)
         CoralogixRum.publish(.recordingStarted(sessionId: sessionId))
@@ -273,7 +311,38 @@ final class ReplayMessagesTests: XCTestCase {
         first.shutdown()
 
         let (second, secondUploader) = try start()
-        XCTAssertEqual(try exportedHasRecording(sessionId, second, secondUploader), false)
+        XCTAssertEqual(try exportedHasRecording(sessionId, second, secondUploader), true)
+    }
+
+    /// RED-now. Persisted for crash recovery: on a later launch, an event of a session the earlier launch
+    /// recorded (a recovered crash or ANR is reported under that session) still carries hasRecording true.
+    func testLaterLaunch_eventOfARecordedSessionOfAnEarlierLaunch_carriesHasRecording() throws {
+        let recorded = SessionSnapshotRecord(sessionId: "earlier-launch-recorded", errorCount: 0, viewCount: 1,
+                                             actionCount: 0, hasRecording: true)
+        let notRecorded = SessionSnapshotRecord(sessionId: "earlier-launch-plain", errorCount: 0, viewCount: 1,
+                                                actionCount: 0, hasRecording: false)
+        let (rum, uploader) = try start(sm: SessionManager(snapshotStore: .relaunched(after: recorded)))
+        XCTAssertEqual(try exportedHasRecording(recorded.sessionId, rum, uploader), true)
+        rum.shutdown()
+
+        let (other, otherUploader) = try start(sm: SessionManager(snapshotStore: .relaunched(after: notRecorded)))
+        XCTAssertEqual(try exportedHasRecording(notRecorded.sessionId, other, otherUploader), false,
+                       "the flag comes from the record, not from any earlier launch")
+    }
+
+    /// GUARD. The flag RecordingStarted sets reaches this launch's persisted record, which a later launch reads.
+    func testRecordingStarted_isPersistedForALaterLaunch() throws {
+        let directory = SessionSnapshotStore.temporaryDirectory()
+        let (rum, _) = try start(sm: SessionManager(snapshotStore: .temporary(directory: directory, launchId: "recording-launch")))
+        let sessionId = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+
+        CoralogixRum.publish(.recordingStarted(sessionId: sessionId))
+        CoralogixRum.drainBus()
+        rum.flush()
+        try XCTUnwrap(rum.coralogixExporter).sessionRecorder.waitForPendingWrites()
+
+        let later = SessionSnapshotStore.temporary(directory: directory, launchId: "later-launch")
+        XCTAssertEqual(later.record(for: sessionId)?.hasRecording, true)
     }
 
     /// RED-now. The session snapshot reports the recording too (an error always carries a snapshot).
@@ -291,13 +360,12 @@ final class ReplayMessagesTests: XCTestCase {
 
     // MARK: - ScreenshotTaken
 
-    /// RED-now. One screenshot event: the message's id and time, RUM's session and view, no page.
+    /// RED-now. One screenshot event: the message's id and time, the message's session, isManual true, no page.
     func testScreenshotTaken_exportsOneScreenshotEvent() throws {
         let sm = Self.sessionManager()
         Self.backdate(sm, seconds: 30)
         let (rum, uploader) = try start(sm: sm)
         let sessionId = try XCTUnwrap(sm.currentSessionId)
-        rum.setView(name: "Checkout")
         let timestamp = Self.nowMs() - 5_000 // distinct from the handling time
 
         CoralogixRum.publish(.screenshotTaken(screenshotId: "shot-1", sessionId: sessionId, timestamp: timestamp))
@@ -306,38 +374,47 @@ final class ReplayMessagesTests: XCTestCase {
         let event = try awaitEvent(rum, uploader, "screenshot") { Self.screenshotId(of: $0) == "shot-1" }
         XCTAssertEqual(Self.type(of: event), "screenshot")
         XCTAssertEqual(Self.sessionId(of: event), sessionId)
-        XCTAssertEqual((event[Keys.viewContext.rawValue] as? [String: Any])?[Keys.view.rawValue] as? String, "Checkout")
         let eventTime = try XCTUnwrap(event[Keys.timestamp.rawValue] as? Int)
         XCTAssertEqual(Double(eventTime), Double(timestamp), accuracy: 1, "the message's timestamp is the event time")
         let context = try XCTUnwrap(event[Keys.screenshotContext.rawValue] as? [String: Any])
         let segment = try XCTUnwrap(context[Keys.segmentTimestamp.rawValue] as? Int)
         XCTAssertEqual(Double(segment), Double(timestamp), accuracy: 1)
+        XCTAssertEqual(context[Keys.isManual.rawValue] as? Bool, true, "isManual is always true")
         XCTAssertNil(context["page"], "no page is sent")
 
         rum.flush()
         XCTAssertEqual(screenshots(uploader).filter { Self.screenshotId(of: $0) == "shot-1" }.count, 1, "exactly one")
     }
 
-    /// RED-now. A sessionId that is not RUM's current session (unknown, or the previous one) exports nothing.
-    func testScreenshotTaken_notTheCurrentSession_exportsNothing() throws {
+    /// RED-now. A screenshot of the previous session is exported under that session, with its own time; one
+    /// naming neither the current nor the previous session exports nothing.
+    func testScreenshotTaken_previousSession_isExportedUnderIt_foreignIsDropped() throws {
         let (rum, uploader) = try start()
         let first = try XCTUnwrap(rum.sessionManager?.currentSessionId)
         rum.createNewSession()
         let second = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        XCTAssertNotEqual(first, second, "fixture: rotated")
+        let previousTime = Self.nowMs() - 7_000
 
         CoralogixRum.publish(.screenshotTaken(screenshotId: "foreign", sessionId: "not-a-rum-session", timestamp: Self.nowMs()))
-        CoralogixRum.publish(.screenshotTaken(screenshotId: "previous", sessionId: first, timestamp: Self.nowMs()))
+        CoralogixRum.publish(.screenshotTaken(screenshotId: "previous", sessionId: first, timestamp: previousTime))
         CoralogixRum.publish(.screenshotTaken(screenshotId: "current", sessionId: second, timestamp: Self.nowMs()))
         CoralogixRum.drainBus()
 
-        _ = try awaitEvent(rum, uploader, "current screenshot") { Self.screenshotId(of: $0) == "current" }
-        let ids = screenshots(uploader).compactMap(Self.screenshotId(of:))
-        XCTAssertFalse(ids.contains("foreign"), "\(ids)")
-        XCTAssertFalse(ids.contains("previous"), "\(ids)")
+        let previous = try awaitEvent(rum, uploader, "previous-session screenshot") { Self.screenshotId(of: $0) == "previous" }
+        XCTAssertEqual(Self.sessionId(of: previous), first, "exported under the message's session")
+        let eventTime = try XCTUnwrap(previous[Keys.timestamp.rawValue] as? Int)
+        XCTAssertEqual(Double(eventTime), Double(previousTime), accuracy: 1)
+        let context = try XCTUnwrap(previous[Keys.screenshotContext.rawValue] as? [String: Any])
+        XCTAssertEqual(context[Keys.isManual.rawValue] as? Bool, true)
+        let current = try awaitEvent(rum, uploader, "current screenshot") { Self.screenshotId(of: $0) == "current" }
+        XCTAssertEqual(Self.sessionId(of: current), second)
+        XCTAssertFalse(screenshots(uploader).contains { Self.screenshotId(of: $0) == "foreign" })
     }
 
-    /// RED-now. The check uses RUM's own session state, which rotates past max age: the expired session's id exports nothing.
-    func testScreenshotTaken_forASessionPastMaxAge_exportsNothing() throws {
+    /// RED-now. RUM's own read rotates a session past max age; the expired session is then the previous one,
+    /// so its screenshot is still exported under it.
+    func testScreenshotTaken_forASessionPastMaxAge_isExportedUnderThatSession() throws {
         let sm = Self.sessionManager()
         let (rum, uploader) = try start(sm: sm)
         let expired = try XCTUnwrap(sm.currentSessionId)
@@ -347,12 +424,37 @@ final class ReplayMessagesTests: XCTestCase {
         CoralogixRum.drainBus()
         let current = try XCTUnwrap(rum.getSessionId, "RUM's own read rotates")
         XCTAssertNotEqual(current, expired, "fixture: rotated past max age")
-        CoralogixRum.publish(.screenshotTaken(screenshotId: "fresh", sessionId: current, timestamp: Self.nowMs()))
-        CoralogixRum.drainBus()
 
-        let fresh = try awaitEvent(rum, uploader, "fresh screenshot") { Self.screenshotId(of: $0) == "fresh" }
-        XCTAssertEqual(Self.sessionId(of: fresh), current)
-        XCTAssertFalse(screenshots(uploader).contains { Self.screenshotId(of: $0) == "expired" })
+        let event = try awaitEvent(rum, uploader, "expired-session screenshot") { Self.screenshotId(of: $0) == "expired" }
+        XCTAssertEqual(Self.sessionId(of: event), expired)
+    }
+
+    /// RED-now. The previous session's sampling decides: kept previous session, sampled-out current one → the
+    /// previous screenshot is exported; sampled-out previous session, kept current one → it is dropped.
+    func testScreenshotTaken_previousSession_followsThatSessionsSampling() throws {
+        let sm = Self.sessionManager()
+        let (rum, uploader) = try start(sm: sm)
+        let kept = try XCTUnwrap(sm.currentSessionId)
+        sm.samplingRoller = { false }
+        rum.createNewSession()
+        let sampledOut = try XCTUnwrap(sm.currentSessionId)
+        XCTAssertEqual(sm.isSessionSampledIn, false, "fixture: the current session is sampled out")
+
+        CoralogixRum.publish(.screenshotTaken(screenshotId: "of-kept", sessionId: kept, timestamp: Self.nowMs()))
+        CoralogixRum.drainBus()
+        let event = try awaitEvent(rum, uploader, "kept previous session's screenshot") { Self.screenshotId(of: $0) == "of-kept" }
+        XCTAssertEqual(Self.sessionId(of: event), kept)
+
+        sm.samplingRoller = { true }
+        rum.createNewSession()
+        let current = try XCTUnwrap(sm.currentSessionId)
+        XCTAssertEqual(sm.isSessionSampledIn, true, "fixture: the current session is kept")
+        CoralogixRum.publish(.screenshotTaken(screenshotId: "of-sampled-out", sessionId: sampledOut, timestamp: Self.nowMs()))
+        CoralogixRum.publish(.screenshotTaken(screenshotId: "marker", sessionId: current, timestamp: Self.nowMs()))
+        CoralogixRum.drainBus()
+        _ = try awaitEvent(rum, uploader, "marker screenshot") { Self.screenshotId(of: $0) == "marker" }
+        XCTAssertFalse(screenshots(uploader).contains { Self.screenshotId(of: $0) == "of-sampled-out" },
+                       "the previous session was sampled out")
     }
 
     /// RED-now. The screenshot event goes through the normal pipeline: beforeSend sees it.
@@ -398,33 +500,97 @@ final class ReplayMessagesTests: XCTestCase {
 
     // MARK: - ReplaySettings
 
-    /// RED-now. ReplaySettings is one internal event `replay_settings` carrying the flat settings; beforeSend sees it
-    /// as it sees the init event.
-    func testReplaySettings_exportsOneInternalEvent_seenByBeforeSend() throws {
+    /// RED-now. ReplaySettings is one internal event `session_replay_init` carrying the settings object as sent;
+    /// beforeSend sees it as it sees the init event.
+    func testReplaySettings_exportsOneSessionReplayInitEvent_seenByBeforeSend() throws {
         let seen = Seen()
         var options = Self.options()
         options.beforeSend = { cxRum in seen.add(cxRum); return cxRum }
         let (rum, uploader) = try start(options)
 
-        CoralogixRum.publish(.replaySettings(settings: ["mode": .string("full"), "rate": .number(0.5),
-                                                       "maskAll": .bool(true), "unset": .null]))
+        CoralogixRum.publish(.replaySettings(settings: Self.settings))
         CoralogixRum.drainBus()
 
-        let event = try awaitEvent(rum, uploader, "replay_settings") { Self.internalEventName(of: $0) == "replay_settings" }
+        let event = try awaitEvent(rum, uploader, "session_replay_init") { Self.internalEventName(of: $0) == "session_replay_init" }
         XCTAssertEqual(Self.type(of: event), CoralogixEventType.internalKey.rawValue)
         let internalContext = try XCTUnwrap(event[Keys.internalContext.rawValue] as? [String: Any])
         let data = try XCTUnwrap(internalContext[Keys.data.rawValue] as? [String: Any])
-        XCTAssertEqual(data.count, 4, "\(data)")
-        XCTAssertEqual(data["mode"] as? String, "full")
-        XCTAssertEqual(data["rate"] as? Double, 0.5)
-        XCTAssertEqual(data["maskAll"] as? Bool, true)
-        XCTAssertTrue(data["unset"] is NSNull, "\(String(describing: data["unset"]))")
+        XCTAssertEqual(Set(data.keys), ["sampleRate", "textPrivacy", "imagePrivacy", "touchPrivacy", "maskTagResolved", "sdkVersion"])
+        XCTAssertEqual((data["sampleRate"] as? NSNumber)?.intValue, 100)
+        XCTAssertEqual(data["textPrivacy"] as? String, "sensitive-inputs-only")
+        XCTAssertEqual(data["imagePrivacy"] as? String, "mask-none")
+        XCTAssertEqual(data["touchPrivacy"] as? String, "show")
+        XCTAssertEqual(data["maskTagResolved"] as? Bool, true)
+        XCTAssertEqual(data["sdkVersion"] as? String, "1.0.0")
 
         rum.flush()
-        XCTAssertEqual(uploader.cxRumPayloads().filter { Self.internalEventName(of: $0) == "replay_settings" }.count, 1)
+        XCTAssertEqual(uploader.cxRumPayloads().filter { Self.internalEventName(of: $0) == "session_replay_init" }.count, 1)
         let seenNames = seen.all.compactMap(Self.internalEventName(of:))
         XCTAssertTrue(seenNames.contains("init"), "fixture: beforeSend sees the init event: \(seenNames)")
-        XCTAssertTrue(seenNames.contains("replay_settings"), "\(seenNames)")
+        XCTAssertTrue(seenNames.contains("session_replay_init"), "\(seenNames)")
+    }
+
+    /// RED-now. In a sampled-out session (internal events go out: something is excluded from sampling) RUM does
+    /// not send the replay settings; the SDK's own init still goes.
+    func testReplaySettings_sampledOutSession_isNotSent() throws {
+        let (rum, uploader) = try start(makeSamplingOptions(sampleRate: 0, exclude: [.errors]))
+        XCTAssertEqual(rum.sessionManager?.isSessionSampledIn, false, "fixture: sampled out")
+
+        CoralogixRum.publish(.replaySettings(settings: Self.settings))
+        CoralogixRum.drainBus()
+
+        _ = try awaitEvent(rum, uploader, "init") { Self.internalEventName(of: $0) == "init" }
+        rum.flush()
+        let names = uploader.cxRumPayloads().compactMap(Self.internalEventName(of:))
+        XCTAssertEqual(names, ["init"], "only the SDK's init: no replay settings, under any name")
+    }
+
+    // MARK: - RecordingStateChanged (the recording log)
+
+    /// RED-now. Each recording start or stop is one internal event, severity info, matching the browser's
+    /// `{"event":"recording-start","data":"<reason>"}`: `data` is the bare reason string.
+    func testRecordingStateChanged_logsOneInternalEventPerChange_browserShape() throws {
+        let (rum, uploader) = try start()
+        let sessionId = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        let changes: [(RumBusRecordingState, String, String)] = [
+            (.start, "auto-start", "recording-start"), (.start, "api", "recording-start"),
+            (.start, "new-session", "recording-start"),
+            (.stop, "api", "recording-stop"), (.stop, "recording-upload-failed", "recording-stop"),
+        ]
+
+        changes.forEach { CoralogixRum.publish(.recordingStateChanged(sessionId: sessionId, state: $0.0, reason: $0.1)) }
+        CoralogixRum.drainBus()
+
+        _ = try awaitEvent(rum, uploader, "last recording event") { Self.internalData(of: $0) as? String == "recording-upload-failed" }
+        rum.flush()
+        let logged = uploader.cxRumPayloads().filter { ["recording-start", "recording-stop"].contains(Self.internalEventName(of: $0)) }
+        XCTAssertEqual(logged.count, changes.count, "one event per change")
+        for (state, reason, name) in changes {
+            let event = try XCTUnwrap(logged.first { Self.internalEventName(of: $0) == name && Self.internalData(of: $0) as? String == reason },
+                                      "\(state) \(reason)")
+            XCTAssertEqual(Self.type(of: event), CoralogixEventType.internalKey.rawValue)
+            XCTAssertEqual((event[Keys.eventContext.rawValue] as? [String: Any])?[Keys.severity.rawValue] as? Int,
+                           CoralogixLogSeverity.info.rawValue)
+            XCTAssertEqual(Self.sessionId(of: event), sessionId)
+        }
+    }
+
+    /// RED-now. The event is logged under RUM's current session when the message arrives, whatever session the
+    /// message names (as the browser does).
+    func testRecordingStateChanged_isLoggedUnderTheCurrentSession_ignoringTheMessagesSession() throws {
+        let (rum, uploader) = try start()
+        let first = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        rum.createNewSession()
+        let current = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+
+        CoralogixRum.publish(.recordingStateChanged(sessionId: first, state: .stop, reason: "api"))
+        CoralogixRum.publish(.recordingStateChanged(sessionId: "not-a-rum-session", state: .start, reason: "new-session"))
+        CoralogixRum.drainBus()
+
+        let stop = try awaitEvent(rum, uploader, "recording-stop") { Self.internalEventName(of: $0) == "recording-stop" }
+        let start = try awaitEvent(rum, uploader, "recording-start") { Self.internalEventName(of: $0) == "recording-start" }
+        XCTAssertEqual(Self.sessionId(of: stop), current)
+        XCTAssertEqual(Self.sessionId(of: start), current)
     }
 
     /// GUARD. The startup event is still `init` with the init data, not replaced by the settings path.
@@ -467,7 +633,7 @@ final class ReplayMessagesTests: XCTestCase {
         let rec = Recorded()
         subscriptions.append(CoralogixRum.subscribe { rec.add($0) })
         CoralogixRum.drainBus()
-        guard case let .currentState(_, _, _, _, _, tag)? = rec.messages.first else {
+        guard case let .currentState(_, _, _, _, tag, _, _, _, _)? = rec.messages.first else {
             return XCTFail("expected CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(tag, RumBus.maskTag)
@@ -589,6 +755,16 @@ final class ReplayMessagesTests: XCTestCase {
     private static func internalEventName(of event: [String: Any]) -> String? {
         (event[Keys.internalContext.rawValue] as? [String: Any])?[Keys.event.rawValue] as? String
     }
+
+    private static func internalData(of event: [String: Any]) -> Any? {
+        (event[Keys.internalContext.rawValue] as? [String: Any])?[Keys.data.rawValue]
+    }
+
+    /// The settings replay sends, in the pinned spelling.
+    static let settings: [String: RumBusScalar] = [
+        "sampleRate": .number(100), "textPrivacy": .string("sensitive-inputs-only"), "imagePrivacy": .string("mask-none"),
+        "touchPrivacy": .string("show"), "maskTagResolved": .bool(true), "sdkVersion": .string("1.0.0"),
+    ]
 
     static func options() -> CoralogixExporterOptions {
         makeSamplingOptions(sampleRate: 100, exclude: [])
