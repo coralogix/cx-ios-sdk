@@ -44,7 +44,8 @@
 //        Default: a real one-shot timer that fires after `delay` on its own, without activity.
 //
 //  `CurrentState.maskTag` is the constant "cxMask". `sessionStartTime` is epoch milliseconds.
-//  `kept` is the session's sampling decision (`SessionManager.isSessionSampledIn`). `domain` is the
+//  `kept` is the session's sampling decision (`SessionManager.isSessionSampledIn`), false for a session
+//  held until an error (`SessionManager.isSessionErrorOnly`). `domain` is the
 //  configured `CoralogixDomain`'s raw value (its base URL), `applicationName` the options' application.
 //  `ConfigUpdate` carries all four upload values and goes out only when one of them changes after init.
 //  Every init sends CurrentState to every subscriber, a subscriber that already had one included.
@@ -331,6 +332,26 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
         XCTAssertEqual(rec.messages.count, 1, "a sampled-out rotation still publishes: \(rec.messages)")
         Self.assertSessionChanged(rec.messages.first, sm: sm, kept: false, idle: false)
+    }
+
+    /// GUARD. A session held until an error may never be sent: kept is false, sampled in or out.
+    func testSessionHeldUntilAnError_isNotKept() {
+        for (rate, always, enable) in [(0, true, false), (100, false, true)] {
+            let sm = Self.sessionManager()
+            let rum = CoralogixRum(options: Self.options(sampleRate: rate, alwaysTrackSessionsWithErrors: always,
+                                                         onlyWithErrorConfig: SessionWithErrorConfig(enable: enable)),
+                                   sessionManager: sm)
+            let rec = subscribe()
+            CoralogixRum.drainBus()
+            guard case let .currentState(_, _, kept, _, _, _, _, _, _)? = rec.messages.first else {
+                rum.shutdown()
+                return XCTFail("first message must be CurrentState, got \(rec.messages)")
+            }
+            XCTAssertTrue(sm.isSessionErrorOnly, "fixture: rate \(rate) holds the session")
+            XCTAssertFalse(kept, "rate \(rate): a held session is not kept")
+            rum.shutdown()
+            CoralogixRum.drainBus()
+        }
     }
 
     /// RED-now (compile). Idle is lazy in RUM, so a timed check publishes `idle: true` with no further
@@ -1021,7 +1042,9 @@ final class RumBusTests: XCTestCase {
         .configUpdate(publicKey: "test-key", domain: CoralogixDomain.US2.rawValue, proxyUrl: nil, applicationName: app)
     }
 
-    private static func options(sampleRate: Int = 100, application: String = "TestApp") -> CoralogixExporterOptions {
+    private static func options(sampleRate: Int = 100, application: String = "TestApp",
+                                alwaysTrackSessionsWithErrors: Bool = false,
+                                onlyWithErrorConfig: SessionWithErrorConfig? = nil) -> CoralogixExporterOptions {
         CoralogixExporterOptions(coralogixDomain: .US2,
                                  userContext: nil,
                                  environment: "test",
@@ -1033,6 +1056,8 @@ final class RumBusTests: XCTestCase {
                                  labels: nil,
                                  sessionSampleRate: sampleRate,
                                  excludeFromSampling: [],
+                                 alwaysTrackSessionsWithErrors: alwaysTrackSessionsWithErrors,
+                                 onlyWithErrorConfig: onlyWithErrorConfig,
                                  instrumentations: nil,
                                  debug: false)
     }

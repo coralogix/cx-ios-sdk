@@ -27,6 +27,16 @@ omitted; the focus here is user-facing behavior changes.
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
 - The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 
+## [2.25.0] - 2026-11-24
+
+### Added
+- `alwaysTrackSessionsWithErrors` option: a session left out by `sessionSampleRate` is still sent if an error or crash happens in it.
+- `onlyWithErrorConfig` option to hold sessions until an error and choose what is sent before one.
+- `session_context.onlyWithErrorMode` on every event, and `session_context.hasError` once a session has an error.
+
+### Changed
+- In a session held for an error, categories listed in `excludeFromSampling` are held too, and session recording does not record.
+
 ## [2.24.4] - 2026-11-22
 
 ### Fixed
