@@ -717,6 +717,17 @@ try performCheckout()
 
 Parity note: the Coralogix Browser SDK exposes the same `startTimeMeasure` / `endTimeMeasure` surface with matching semantics.
 
+### Masking a view
+Mark a view as masked and the text of any tap on it, or inside it, is reported as `***`.
+```swift
+// UIKit
+cardNumberLabel.cxMask = true
+
+// SwiftUI
+Text(cardNumber).cxMask()
+```
+Text masking is shared with Coralogix session replay: a view you mask here has its text hidden in the recording, and a view session replay masks has its tapped text redacted here.
+
 ### Utility Methods
 Read the current session at runtime, for example to attach it to a support ticket.
 `getSessionId` is a property, and it is `nil` until the SDK has started a session.
