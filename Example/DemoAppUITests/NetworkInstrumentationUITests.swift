@@ -203,6 +203,18 @@ final class NetworkInstrumentationUITests: XCTestCase {
         }
     }
     
+    /// The log's network_request_context, wherever the validation response nests it.
+    private func networkRequestContext(of logEntry: [String: Any]) -> [String: Any]? {
+        if let context = logEntry["network_request_context"] as? [String: Any] {
+            return context
+        }
+        if let cxRum = (logEntry["text"] as? [String: Any])?["cx_rum"] as? [String: Any],
+           let context = cxRum["network_request_context"] as? [String: Any] {
+            return context
+        }
+        return (logEntry["body"] as? [String: Any])?["network_request_context"] as? [String: Any]
+    }
+
     private func verifyRequestInValidationData(
         validationData: [[String: Any]],
         urlPattern: String,
@@ -211,26 +223,7 @@ final class NetworkInstrumentationUITests: XCTestCase {
         line: UInt = #line
     ) -> Bool {
         for logEntry in validationData {
-            // Try to extract network request context from different possible locations
-            var networkContext: [String: Any]?
-            
-            // Check top-level network_request_context
-            if let context = logEntry["network_request_context"] as? [String: Any] {
-                networkContext = context
-            }
-            // Check nested in text.cx_rum.network_request_context (most common)
-            else if let text = logEntry["text"] as? [String: Any],
-                    let cxRum = text["cx_rum"] as? [String: Any],
-                    let context = cxRum["network_request_context"] as? [String: Any] {
-                networkContext = context
-            }
-            // Check if it's nested in body structure
-            else if let body = logEntry["body"] as? [String: Any],
-                    let context = body["network_request_context"] as? [String: Any] {
-                networkContext = context
-            }
-            
-            guard let context = networkContext,
+            guard let context = networkRequestContext(of: logEntry),
                   let url = context["url"] as? String else {
                 continue
             }
@@ -282,25 +275,7 @@ final class NetworkInstrumentationUITests: XCTestCase {
             return
         }
         
-        // Count how many entries have network_request_context
-        var networkLogCount = 0
-        for logEntry in validationData {
-            // Check top-level
-            if let _ = logEntry["network_request_context"] as? [String: Any] {
-                networkLogCount += 1
-            }
-            // Check text.cx_rum.network_request_context
-            else if let text = logEntry["text"] as? [String: Any],
-                    let cxRum = text["cx_rum"] as? [String: Any],
-                    let _ = cxRum["network_request_context"] as? [String: Any] {
-                networkLogCount += 1
-            }
-            // Check body.network_request_context
-            else if let body = logEntry["body"] as? [String: Any],
-                    let _ = body["network_request_context"] as? [String: Any] {
-                networkLogCount += 1
-            }
-        }
+        let networkLogCount = validationData.filter { networkRequestContext(of: $0) != nil }.count
         
         print("\n🔍 Verifying \(expectedRequests.count) expected requests...")
         print("   Total log entries in response: \(validationData.count)")
@@ -336,23 +311,7 @@ final class NetworkInstrumentationUITests: XCTestCase {
             var statusCode: Any?
             var logType = "unknown"
             
-            // Check top-level network_request_context
-            if let context = logEntry["network_request_context"] as? [String: Any] {
-                url = context["url"] as? String
-                statusCode = context["status_code"]
-                logType = "network"
-            }
-            // Check text.cx_rum.network_request_context (most common path)
-            else if let text = logEntry["text"] as? [String: Any],
-                    let cxRum = text["cx_rum"] as? [String: Any],
-                    let context = cxRum["network_request_context"] as? [String: Any] {
-                url = context["url"] as? String
-                statusCode = context["status_code"]
-                logType = "network"
-            }
-            // Check body.network_request_context
-            else if let body = logEntry["body"] as? [String: Any],
-                    let context = body["network_request_context"] as? [String: Any] {
+            if let context = networkRequestContext(of: logEntry) {
                 url = context["url"] as? String
                 statusCode = context["status_code"]
                 logType = "network"
@@ -408,19 +367,7 @@ final class NetworkInstrumentationUITests: XCTestCase {
         let requestPayloadKey = "request_payload"
         
         for logEntry in validationData {
-            var networkContext: [String: Any]?
-            if let context = logEntry["network_request_context"] as? [String: Any] {
-                networkContext = context
-            } else if let text = logEntry["text"] as? [String: Any],
-                      let cxRum = text["cx_rum"] as? [String: Any],
-                      let context = cxRum["network_request_context"] as? [String: Any] {
-                networkContext = context
-            } else if let body = logEntry["body"] as? [String: Any],
-                      let context = body["network_request_context"] as? [String: Any] {
-                networkContext = context
-            }
-            
-            guard let context = networkContext,
+            guard let context = networkRequestContext(of: logEntry),
                   let url = context["url"] as? String,
                   url.contains(urlPattern) else {
                 continue
@@ -489,6 +436,22 @@ final class NetworkInstrumentationUITests: XCTestCase {
         XCTAssertGreaterThan(value, 0, file: file, line: line)
         XCTAssertLessThanOrEqual(value, 60_000, file: file, line: line)
         print("✅ Launch reported one cold start: \(value) ms")
+    }
+
+    /// The SDK probes URLSession with a task to https://example.com while it installs network
+    /// instrumentation. The demo app never calls example.com, so a network log for it means the probe
+    /// was instrumented and reported as an app request. Only a fresh launch can show this: swizzling
+    /// happens once per process, so unit tests always run after it.
+    private func verifyNoSdkProbeRequest(
+        validationData: [[String: Any]],
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        let urls = validationData.compactMap { networkRequestContext(of: $0)?["url"] as? String }
+        XCTAssertFalse(urls.isEmpty, "❌ No network logs to check for the SDK probe request", file: file, line: line)
+        let probeURLs = urls.filter { URL(string: $0)?.host == "example.com" }
+        XCTAssertEqual(probeURLs, [], "❌ The SDK's own class-discovery task was reported as a network request",
+                       file: file, line: line)
     }
 
     func testAllNetworkInstrumentationWithSchemaValidation() throws {
@@ -598,9 +561,10 @@ final class NetworkInstrumentationUITests: XCTestCase {
             )
         }
         
-        // A real launch must report its cold start (see verifyExactlyOneColdStart).
+        // A real launch must report its cold start and nothing for the SDK's own probe task.
         if let validationData = readValidationData() {
             verifyExactlyOneColdStart(validationData: validationData)
+            verifyNoSdkProbeRequest(validationData: validationData)
         } else {
             XCTFail("❌ No validation data to check the launch's cold start against")
         }

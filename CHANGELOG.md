@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.25.1] - 2026-11-29
+
+### Fixed
+- The SDK no longer reports a network request to `https://example.com` when the app starts. The app never made this request.
+
 ## [2.25.0] - 2026-11-24
 
 ### Added
