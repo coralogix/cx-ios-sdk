@@ -34,7 +34,7 @@ extension CoralogixRum {
         return instance
     }
 
-    public func initializeNetworkInstrumentation() {
+    func initializeNetworkInstrumentation() {
         guard let options = self.options else {
             Log.e("[Coralogix] missing coralogix options")
             return

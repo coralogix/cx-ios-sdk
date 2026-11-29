@@ -151,12 +151,8 @@ public class SessionManager {
     /// recursion is intended on this path, but recursion-safe semantics protect
     /// against future regressions.
     private let sessionLock = NSRecursiveLock()
-    public var sessionChangedCallback: ((String) -> Void)?
     public var sessionEndedCallback: (() -> Void)?
-    /// Fired alongside `sessionChangedCallback` on every session rotation. Kept as a separate
-    /// property so the sampling-reroll path cannot accidentally clobber a listener that owns
-    /// `sessionChangedCallback`. Internal-only — host apps
-    /// have no use for setting this, and a public slot would invite accidental clobber.
+    /// Fired on every session rotation. Internal-only — host apps have no use for setting this.
     /// Receives the new session id and **that rotation's own** sampling decision. The decision is
     /// passed rather than re-read: reading `isSessionSampledIn` when the callback runs would pick up
     /// whatever the latest rotation left behind, so a concurrent rotation could make a sampled-in
@@ -375,6 +371,10 @@ public class SessionManager {
     /// What the bus reports as idle: set by the idle check, cleared by every rotation, so a new session
     /// always starts not idle. Guarded by `sessionLock`.
     private var busIdle = false
+    /// One idle check is armed at a time; a check from an earlier arm (or before `detachBus`) is stale.
+    /// Both guarded by `sessionLock`.
+    private var idleCheckArmed = false
+    private var idleCheckGeneration = 0
 
     /// Starts reporting this manager's session changes to `changed`, and hands the session as it stands to
     /// `initial` first. Both run under `sessionLock`, so no change can come between them or out of order.
@@ -391,6 +391,8 @@ public class SessionManager {
         sessionLock.lock()
         busChanged = nil
         lastBusSession = nil
+        idleCheckArmed = false
+        idleCheckGeneration += 1
         sessionLock.unlock()
         idleTimer.cancel()
     }
@@ -411,17 +413,22 @@ public class SessionManager {
         changed(current)
     }
 
-    /// Arms the idle check at `lastActivity + timeout`. PRECONDITION: caller holds `sessionLock`.
+    /// Arms the idle check at `lastActivity + timeout` unless one is already armed: an armed check that
+    /// runs early re-arms itself, so activity only has to move `lastActivity`. PRECONDITION: caller holds `sessionLock`.
     private func armIdleCheckLocked() {
-        guard busChanged != nil else { return }
+        guard busChanged != nil, !idleCheckArmed else { return }
+        idleCheckArmed = true
+        idleCheckGeneration += 1
+        let generation = idleCheckGeneration
         let delay = max(0, lastActivity.addingTimeInterval(idleInterval).timeIntervalSinceNow)
-        scheduleIdleCheck(delay) { [weak self] in self?.runIdleCheck() }
+        scheduleIdleCheck(delay) { [weak self] in self?.runIdleCheck(generation) }
     }
 
-    private func runIdleCheck() {
+    private func runIdleCheck(_ generation: Int) {
         sessionLock.lock()
         defer { sessionLock.unlock() }
-        guard busChanged != nil else { return }
+        guard busChanged != nil, idleCheckArmed, generation == idleCheckGeneration else { return }
+        idleCheckArmed = false
         guard isIdle else { return armIdleCheckLocked() }
         busIdle = true
         publishBusSessionLocked()
@@ -467,6 +474,12 @@ public class SessionManager {
     private static var recordedSessions: [String] = []
     private static let recordedSessionsLock = NSLock()
 
+    private static func isRemembered(_ sessionId: String) -> Bool {
+        recordedSessionsLock.lock()
+        defer { recordedSessionsLock.unlock() }
+        return recordedSessions.contains(sessionId)
+    }
+
     /// Replay recorded `sessionId`. The latest two stay remembered so a late event of the previous session still reports it.
     func markRecorded(_ sessionId: String) {
         Self.recordedSessionsLock.lock()
@@ -480,10 +493,7 @@ public class SessionManager {
     /// Whether an event of `sessionId` reports a recording. Asked against the event's own session, not the live one;
     /// a session of an earlier launch (a recovered crash or hang) answers from its persisted record.
     func hasRecording(forSession sessionId: String) -> Bool {
-        Self.recordedSessionsLock.lock()
-        let remembered = Self.recordedSessions.contains(sessionId)
-        Self.recordedSessionsLock.unlock()
-        return remembered || snapshotStore.earlierLaunchRecord(for: sessionId)?.hasRecording == true
+        return Self.isRemembered(sessionId) || snapshotStore.earlierLaunchRecord(for: sessionId)?.hasRecording == true
     }
 
     /// Whether `sessionId` is the live session or the one right before it, after any rotation that is due.
@@ -695,7 +705,8 @@ public class SessionManager {
         self.errorCount = 0
         self.clickCount = 0
         countersLock.unlock()
-        self.hasRecording = false
+        // Runs after a rotation released the lock: a recording replay already reported for the new session stays.
+        self.hasRecording = currentSessionId.map(Self.isRemembered) ?? false
         notifyCountersChanged()
     }
     
@@ -731,7 +742,6 @@ public class SessionManager {
         let endedCallback: (() -> Void)?
         let priorExisted: Bool
         let newSessionId: String?
-        let changedCallback: ((String) -> Void)?
         let samplingCallback: ((String, Bool) -> Void)?
         /// Captured under the same lock acquisition as the roll, so it is the decision belonging to
         /// this rotation and not whatever a later one may already have replaced it with.
@@ -798,7 +808,6 @@ public class SessionManager {
             endedCallback: endedCb,
             priorExisted: priorExisted,
             newSessionId: self.sessionMetadata?.sessionId,
-            changedCallback: self.sessionChangedCallback,
             samplingCallback: self.samplingReevaluationCallback,
             sampledIn: self._isSessionSampledIn
         )
@@ -818,7 +827,6 @@ public class SessionManager {
             pending.endedCallback?()
         }
         if let newId = pending.newSessionId {
-            pending.changedCallback?(newId)
             pending.samplingCallback?(newId, pending.sampledIn)
         }
     }

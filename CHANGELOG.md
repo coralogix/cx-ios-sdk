@@ -13,9 +13,17 @@ omitted; the focus here is user-facing behavior changes.
 ### ⚠️ Breaking changes
 - Session replay is removed from this SDK; a separate session replay library replaces it.
 - The `SessionReplay` package product and CocoaPods pod are gone. Remove them from your dependencies.
-- The `CoralogixInternal` package product and CocoaPods pod are gone. `import Coralogix` gives you the same types; remove any `import CoralogixInternal`.
+- The `CoralogixInternal` package product and CocoaPods pod are gone. `import Coralogix` gives you the types you use; remove any `import CoralogixInternal`.
 - Error, crash and ANR events no longer attach a screenshot.
 - The `CoralogixRum` session replay methods are removed: `startRecording`, `stopRecording`, `captureEvent`, `isSRRecording`, `isSRInitialized`, `update(sessionId:)` and the screenshot counter methods.
+- The SDK is distributed through Swift Package Manager only. The `Coralogix` CocoaPods pod gets no new releases; switch to Swift Package Manager.
+- These `CoralogixRum` methods are removed: `isDebug()`, `getSessionCreationTimestamp()`, `getApplication()`, `getCoralogixDomain()`, `getProxyUrl()`, `getPublicKey()`, `getSessionID()`, `isIdle()` and `isSessionSampledIn()`. Use the `getSessionId` property for the session id.
+- `SessionManager.sessionChangedCallback` is removed.
+- SDK internals are no longer public: `Global`, `SDKSampler`, the logger types, the HTTP and interaction enums, the `String`, `Double`, `TimeInterval` and `UIWindow` helper extensions, and the `initialize…Instrumentation()` methods.
+
+### Changed
+- A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
+- The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 
 ## [2.24.4] - 2026-11-22
 

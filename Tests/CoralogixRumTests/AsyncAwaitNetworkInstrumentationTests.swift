@@ -117,6 +117,7 @@ final class CoerceToIntTests: XCTestCase {
     }
 
     override func tearDown() {
+        sut.shutdown() // RUM keeps itself alive until shutdown, so dropping it is not enough
         sut = nil
         super.tearDown()
     }

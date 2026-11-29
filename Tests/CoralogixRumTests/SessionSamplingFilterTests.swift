@@ -204,6 +204,7 @@ final class SessionSamplingFilterTests: XCTestCase {
             instrumentations: instrumentations,
             debug: false
         )
+        CoralogixRum.isInitialized = false // RUM keeps itself alive until shutdown: start a fresh SDK each time
         let rum = CoralogixRum(options: options)
         guard let exporter = rum.coralogixExporter else {
             XCTFail("Exporter must exist; sampleRate=\(sampleRate), exclude=\(exclude) should not have skipped init.")

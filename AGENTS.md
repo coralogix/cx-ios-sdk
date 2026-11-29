@@ -4,7 +4,7 @@ Read these in order. Section 1 (Versioning) is always checked first. Section 4 (
 
 ## 1. Versioning (CRITICAL — check first)
 
-**When reviewing PRs that modify `*.podspec`, `Package.swift`, `Coralogix/Sources/Core/Utils.swift` (the `Global.sdk` constant), or `CHANGELOG.md`:**
+**When reviewing PRs that modify `Package.swift`, `Coralogix/Sources/Core/Utils.swift` (the `Global.sdk` constant), or `CHANGELOG.md`:**
 
 1. Extract the version bump (e.g., 3.9.0 → 4.0.0)
 2. Check all commit messages in the PR for change types:
@@ -16,11 +16,11 @@ Read these in order. Section 1 (Versioning) is always checked first. Section 4 (
    - Major version bump without `feat!:` or `BREAKING CHANGE:` in commits
    - Minor version bump without any `feat:` commits
    - Version not bumped but changes warrant it
-   - **Version is bumped in one file but not the others.** iOS distributes through CocoaPods AND has an in-source SDK version constant. Two files must move together: `Coralogix.podspec` and `Global.sdk` in `Coralogix/Sources/Core/Utils.swift`. Any disagreement is a blocker.
+   - **The version constant disagrees with the changelog.** iOS distributes through SPM only (git tags) and has an in-source SDK version constant: `Global.sdk` in `Coralogix/Sources/Core/Utils.swift` must match the newest `CHANGELOG.md` entry. Any disagreement is a blocker.
 
 > **Example violation:** PR has `feat: add user tracking` but bumps 2.0.0 → 3.0.0. This is WRONG — should be 2.1.0. Flag immediately.
 
-> **Example violation:** `Coralogix.podspec` says `2.8.0` but `Global.sdk` still says `2.7.0`. The SDK will report its own version incorrectly. Flag immediately.
+> **Example violation:** `CHANGELOG.md` opens with `2.8.0` but `Global.sdk` still says `2.7.0`. The SDK will report its own version incorrectly. Flag immediately.
 
 **Conventional Commits:** `feat:`, `feat!:`, `fix:`, `docs:`, `style:`, `refactor:`, `perf:`, `test:`, `build:`, `ci:`, `chore:`, `revert:`, `update:`
 
@@ -175,10 +175,10 @@ When the diff matches one of these patterns, the PR author should use the regist
 
 | If the PR is… | Expected skill |
 |---|---|
-| Bumping the SDK version (any `.podspec` or `Global.sdk` change) | `/bump-version` (runs the project's script to keep the two files in sync) |
+| Bumping the SDK version (any `Global.sdk` change) | `/bump-version` (runs the project's script) |
 | Fixing review comments from an earlier round | `/fix-issues` (handles findings one at a time, stopping for approval) |
 | Implementing a new Jira ticket | `/implement` (fetches ticket, branches, plans, stops before commit) |
 | Manually verifying a change end-to-end | `/verify` (runs the demo app, observes behaviour, not just tests) |
 | Generating release notes for a tag range | `/release-notes-sdk` |
 
-Flag PRs that hand-edit versions in the two version files (`Coralogix.podspec`, `Global.sdk`) individually — that's the exact thing `/bump-version` exists to prevent.
+Flag PRs that hand-edit `Global.sdk` — that's the exact thing `/bump-version` exists to prevent.

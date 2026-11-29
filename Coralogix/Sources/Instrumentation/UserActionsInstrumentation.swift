@@ -10,7 +10,7 @@ import UIKit
 #endif
 
 extension CoralogixRum {
-    public func initializeUserActionsInstrumentation() {
+    func initializeUserActionsInstrumentation() {
         // Installed when userActions is enabled or the app is hybrid (`Helper.shouldInstallTouchSwizzles`):
         // the swizzles feed touches to the instrumentation. No-ops if called more than once
         // (static let guarantees single execution).

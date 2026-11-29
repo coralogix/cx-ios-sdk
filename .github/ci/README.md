@@ -8,7 +8,6 @@ dispatch.
 ci.yml ─┬─ ci-component-unit.yml   SPM unit tests
         ├─ ci-ui-tests.yml         XCUITest, tiers: component + smoke
         │                          (a `quarantine` tier exists and never runs)
-        ├─ ci-podspec-lint.yml     lints the podspec
         ├─ ci-tvos-build.yml       tvOS: library build (device + simulator) and
         │                          DemoAppTvOS smoke against the schema-validator
         └─ ci-passed               the required status check
@@ -39,4 +38,4 @@ Three things are worth knowing without opening that file:
   run the wrong thing — `xcodebuild` reports "executed 0 tests" as success, so
   these guards are what stop a test quietly never running.
 - **Toolchains are pinned per workflow**, not shared: tests on macOS 15 /
-  Xcode 16.4, podspec lint too.
+  Xcode 16.4.

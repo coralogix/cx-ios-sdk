@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-Coralogix RUM SDK for iOS — an OpenTelemetry-based Real User Monitoring SDK that auto-instruments iOS apps (network, errors, user actions, crashes, ANR, mobile vitals). Distributed via SPM and CocoaPods. Min iOS 13.0, Swift 5.9.
+Coralogix RUM SDK for iOS — an OpenTelemetry-based Real User Monitoring SDK that auto-instruments iOS apps (network, errors, user actions, crashes, ANR, mobile vitals). Distributed via SPM only (from 3.0.0). Min iOS 13.0, Swift 5.9.
 
 ## Build & Test Commands
 
@@ -21,18 +21,13 @@ swift test
 # Run tests via Xcode (matches CI)
 xcodebuild test -scheme Coralogix -destination "platform=iOS Simulator,name=iPhone 16,OS=18.0"
 
-# Lint the CocoaPods spec
-pod lib lint Coralogix.podspec
 
 # Build xcframeworks for distribution
 ./build.sh
-
-# Interactive CocoaPods publish (lint + trunk push)
-./lint_and_push_cocoapods.sh
 ```
 
 Toolchains are pinned per workflow, not shared: tests and the demo-app build run
-on macOS 15 with Xcode 16.4, podspec lint included (GitHub retired the macOS 14 runners).
+on macOS 15 with Xcode 16.4 (GitHub retired the macOS 14 runners).
 One SPM test target: `CoralogixRumTests`.
 
 `ci.yml` is the single entry point; the checks under it are reusable workflows
@@ -139,7 +134,7 @@ Invoke via `Skill` tool (or the user's `/<name>` slash command). Use the right t
 | `/fix-issues` | Work through PR-review findings one at a time, stopping for approval between each |
 | `/commitAndNext` | Inside `/fix-issues`, commit the current fix and advance to the next finding |
 | `/verify` | Verify a change by actually running the demo app + observing behaviour. Use after a substantive change, before declaring "done" |
-| `/bump-version` | Bump SDK version using the project's existing script (keeps `Coralogix.podspec` and `Global.sdk` in sync — do NOT hand-edit) |
+| `/bump-version` | Bump SDK version using the project's existing script (updates `Global.sdk` — do NOT hand-edit) |
 | `/release-notes-sdk` | Summarise what changed between two version tags, formatted for a Slack post |
 | `/Clean-After-Merged` | After a branch is merged: switch to `master`, pull, delete the local branch |
 
@@ -191,10 +186,9 @@ Block if meaningful new code has no test coverage.
 
 ### 4. Version sync
 
-iOS distributes through CocoaPods AND has an in-source SDK-version constant — **two files must move together**:
-
-- `Coralogix.podspec`
-- `Coralogix/Sources/Core/Utils.swift` (`Global.sdk` enum case)
+iOS distributes through SPM (versioned by git tag) and has an in-source SDK-version constant —
+`Global.sdk` in `Coralogix/Sources/Core/Utils.swift` must match the newest `CHANGELOG.md` entry
+(`SpmOnlyDistributionTests` checks it).
 
 Classify the changes on this branch:
 
@@ -207,7 +201,7 @@ Use `/bump-version` — do **not** hand-edit. Block if:
 - The version was not incremented at all for a non-trivial change
 - A new feature was merged without at least a minor bump
 - A breaking change was merged without a major bump
-- The two files disagree on the version string
+- `Global.sdk` disagrees with the newest CHANGELOG entry
 
 ---
 
@@ -243,4 +237,4 @@ Block if the README doesn't reflect the current state of the SDK, or if it expla
 
 ## Distribution
 
-One podspec is published. The `lint_and_push_cocoapods.sh` script handles this interactively. The version number must be kept in sync between `Coralogix.podspec` and the `CoralogixRum` source constant (`Global.sdk` in `Coralogix/Sources/Core/Utils.swift`). `Package.swift` has no version string — SPM versioning is driven by git tags.
+SPM only from 3.0.0 — CocoaPods trunk is read-only, so there is no podspec. `Package.swift` has no version string — SPM versioning is driven by git tags; `Global.sdk` in `Coralogix/Sources/Core/Utils.swift` must name the release the tag will carry.

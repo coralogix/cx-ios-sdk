@@ -5,9 +5,9 @@
 import Foundation
 import os
 
-public final class OSLogger: CXLogger {
-    public static let defaultSubsystem = "com.coralogix.rum"
-    public static let defaultCategory = "default"
+final class OSLogger: CXLogger {
+    static let defaultSubsystem = "com.coralogix.rum"
+    static let defaultCategory = "default"
 
     /// os_log truncates a single entry beyond an internal size limit (~1 KB on
     /// the legacy path used pre-iOS 14). Messages larger than this fall back to
@@ -21,14 +21,14 @@ public final class OSLogger: CXLogger {
     private static let cacheLock = NSLock()
     private static var modernCache: [String: Any] = [:]
 
-    public init(subsystem: String = OSLogger.defaultSubsystem,
+    init(subsystem: String = OSLogger.defaultSubsystem,
                 category: String = OSLogger.defaultCategory) {
         self.subsystem = subsystem
         self.category = category
         self.legacyLog = OSLog(subsystem: subsystem, category: category)
     }
 
-    public func log(level: LogLevel,
+    func log(level: LogLevel,
                     message: @autoclosure () -> String,
                     metadata: [String: Any]?,
                     file: String,

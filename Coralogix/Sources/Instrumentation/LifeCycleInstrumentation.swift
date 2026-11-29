@@ -10,7 +10,7 @@ import UIKit
 #endif
 
 extension CoralogixRum {
-    public func initializeLifeCycleInstrumentation() {
+    func initializeLifeCycleInstrumentation() {
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(appDidFinishLaunching),
                                                name: UIApplication.didFinishLaunchingNotification,

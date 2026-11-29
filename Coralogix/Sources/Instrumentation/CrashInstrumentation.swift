@@ -15,7 +15,7 @@ import CoralogixBootstrap
 extension CoralogixRum: StoredCrashSending {
     /// Installs crash capture for this launch. Recovering the crashes earlier launches left behind
     /// is a separate step, `recoverPendingCrashes`, which does not depend on this one.
-    public func initializeCrashInstrumentation() {
+    func initializeCrashInstrumentation() {
         guard Self.installedCrashReporter() != nil else { return }
 
         switch FirebaseRuntimeDetector.presence() {

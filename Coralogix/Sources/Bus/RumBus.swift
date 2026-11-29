@@ -143,6 +143,9 @@ extension CoralogixRum {
         RumBus.shared.publish(message)
     }
 
-    /// Test seam: returns once every delivery queued on the bus before the call has run.
-    internal static func drainBus() { RumBus.shared.drain() }
+    /// Test seam: returns once every delivery queued on the bus before the call has run, and RUM's handling of them.
+    internal static func drainBus() {
+        RumBus.shared.drain()
+        replayMessageQueue.sync {}
+    }
 }

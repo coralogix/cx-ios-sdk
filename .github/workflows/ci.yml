@@ -32,9 +32,6 @@ jobs:
     secrets:
       demoapp_api_key: ${{ secrets.DEMOAPP_API_KEY }}
 
-  podspec-lint:
-    uses: ./.github/workflows/ci-podspec-lint.yml
-
   tvos-build:
     uses: ./.github/workflows/ci-tvos-build.yml
     secrets:
@@ -45,7 +42,7 @@ jobs:
     # The real gate. Runs even when something upstream fails so it always
     # reports rather than being skipped into a pending state.
     if: always()
-    needs: [component-unit, ui-tests, podspec-lint, tvos-build]
+    needs: [component-unit, ui-tests, tvos-build]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all CI jobs passed

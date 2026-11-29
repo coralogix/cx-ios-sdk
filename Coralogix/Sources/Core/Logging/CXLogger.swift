@@ -4,7 +4,7 @@
 
 import Foundation
 
-public protocol CXLogger {
+protocol CXLogger {
     func log(level: LogLevel,
              message: @autoclosure () -> String,
              metadata: [String: Any]?,
@@ -13,7 +13,7 @@ public protocol CXLogger {
              line: Int)
 }
 
-public extension CXLogger {
+extension CXLogger {
     func log(level: LogLevel,
              _ message: @autoclosure () -> String,
              metadata: [String: Any]? = nil,
@@ -29,9 +29,9 @@ public extension CXLogger {
     }
 }
 
-public struct NoopLogger: CXLogger {
-    public init() {}
-    public func log(level: LogLevel,
+struct NoopLogger: CXLogger {
+    init() {}
+    func log(level: LogLevel,
                     message: @autoclosure () -> String,
                     metadata: [String: Any]?,
                     file: String,

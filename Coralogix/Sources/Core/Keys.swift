@@ -312,7 +312,7 @@ public enum Keys: String {
 /// separate from `Keys` so the "keys" enum stays purely a registry of
 /// attribute names — see the CLAUDE.md rule that all attribute keys live
 /// in `Keys.swift`. Values that flow into attribute slots live here.
-public enum WireValues: String {
+enum WireValues: String {
     /// `error_message` of an ANR the watchdog detects: the Android SDK's text, byte for byte, so
     /// ANRs group the same way on both platforms. It does not describe the iOS threshold, as
     /// Android's does not describe its own gate.
@@ -333,7 +333,7 @@ public enum CoralogixLogSeverity: Int {
     case critical = 6
 }
 
-public enum CoralogixEventType: String, Codable {
+enum CoralogixEventType: String, Codable {
     case error
     case networkRequest = "network-request"
     case log
@@ -373,7 +373,7 @@ public enum ExcludableInstrumentation: String, CaseIterable, Sendable {
     case lifecycle
 
     /// Internal `CoralogixEventType` this public case maps to.
-    public var eventType: CoralogixEventType {
+    var eventType: CoralogixEventType {
         switch self {
         case .errors: return .error
         case .logs: return .log

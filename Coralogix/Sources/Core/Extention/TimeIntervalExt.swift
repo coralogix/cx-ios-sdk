@@ -6,7 +6,7 @@
 
 import Foundation
 
-public extension TimeInterval {
+extension TimeInterval {
     var seconds: Int {
         return Int(self.rounded())
     }

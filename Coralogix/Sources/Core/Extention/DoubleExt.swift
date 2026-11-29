@@ -7,7 +7,7 @@
 
 import Foundation
 
-public extension Double {
+extension Double {
     /// Returns the number rounded to a specified number of decimal places.
     func roundedTo(to places: Int = 2) -> Double {
         guard places >= 0 else { return self }   // ✅ prevent crash in prod

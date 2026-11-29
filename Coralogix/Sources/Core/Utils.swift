@@ -10,13 +10,13 @@ import UIKit
 #endif
 
 
-public enum Global: String {
+enum Global: String {
     case sdk = "3.0.0"
     case swiftVersion = "5.9"
     case coralogixPath = "/browser/v1beta/logs"
     case sessionReplayPath = "/browser/alpha/sessionrecording"
 
-    public enum BatchSpan: Int {
+    enum BatchSpan: Int {
         case maxExportBatchSize = 50
         case scheduleDelay = 2
         // Upper bound for a forced flush (CoralogixRum.flush) — long enough for one
@@ -35,28 +35,28 @@ public enum Global: String {
     /// iOS/macOS recycle PIDs across cold launches, so PID alone can yield a false
     /// "same process" match if the new process happens to receive the dead one's PID.
     /// A UUID generated in-memory at first access cannot collide.
-    public static let processBootUUID: String = UUID().uuidString
+    static let processBootUUID: String = UUID().uuidString
 
     // Function to check if the URL contains any monitored path
-    public static func containsMonitoredPath(_ urlString: String) -> Bool {
+    static func containsMonitoredPath(_ urlString: String) -> Bool {
         return monitoredPaths.contains { path in
             urlString.contains(path)
         }
     }
     
-    public static func getOs() -> String {
+    static func getOs() -> String {
         return UIDevice.current.systemName.lowercased()
     }
     
-    public static func osVersionInfo() -> String {
+    static func osVersionInfo() -> String {
         return ProcessInfo.processInfo.operatingSystemVersionString
     }
     
-    public static func getDeviceModel() -> String {
+    static func getDeviceModel() -> String {
         return UIDevice.current.model
     }
     
-    public static var identifier: String = {
+    static var identifier: String = {
         var systemInfo = utsname()
         uname(&systemInfo)
         let mirror = Mirror(reflecting: systemInfo.machine)
@@ -68,7 +68,7 @@ public enum Global: String {
         return identifier
     }()
     
-    public static func durationToMilliseconds(duration: [UInt64]) -> UInt64 {
+    static func durationToMilliseconds(duration: [UInt64]) -> UInt64 {
         guard duration.count == 2 else { return 0 }
 
         let secondsInMs = duration[0] * 1000
@@ -77,19 +77,19 @@ public enum Global: String {
         return secondsInMs + nanosInMs
     }
     
-    public static func updateLocation(tapData: inout [String: Any], touch: UITouch) {
+    static func updateLocation(tapData: inout [String: Any], touch: UITouch) {
         updateLocation(tapData: &tapData, location: touch.location(in: nil))
     }
 
     /// Overload for contexts where a live `UITouch` is unavailable (e.g. gesture recogniser callbacks).
     /// x/y are rounded to 2 decimal places for consistent RUM payloads.
-    public static func updateLocation(tapData: inout [String: Any], location: CGPoint) {
+    static func updateLocation(tapData: inout [String: Any], location: CGPoint) {
         tapData[Keys.positionX.rawValue] = roundToTwoDecimals(location.x)
         tapData[Keys.positionY.rawValue] = roundToTwoDecimals(location.y)
     }
 
     /// Rounds a CGFloat/Double to 2 decimal places (e.g. 62.04064556 → 62.04).
-    public static func roundToTwoDecimals(_ value: CGFloat) -> Double {
+    static func roundToTwoDecimals(_ value: CGFloat) -> Double {
         (Double(value) * 100).rounded() / 100
     }
     
@@ -98,13 +98,13 @@ public enum Global: String {
     /// Shared by the export filter and the `traceparent` injection gate: an ignored URL must get
     /// neither a network event nor a header, and two copies of this rule would eventually disagree
     /// about which of the two a given URL gets.
-    public static func isURLIgnored(_ url: String, ignoreUrls: [String]?) -> Bool {
+    static func isURLIgnored(_ url: String, ignoreUrls: [String]?) -> Bool {
         guard let ignoreUrls, !ignoreUrls.isEmpty else { return false }
         if ignoreUrls.contains(url) { return true }
         return isURLMatchesRegexPattern(string: url, regexs: ignoreUrls)
     }
 
-    public static func isURLMatchesRegexPattern(string: String, regexs: [String]) -> Bool {
+    static func isURLMatchesRegexPattern(string: String, regexs: [String]) -> Bool {
         guard URL(string: string) != nil else {
             return false
         }
@@ -125,7 +125,7 @@ public enum Global: String {
         return false
     }
     
-    public static func isEmulator() -> Bool {
+    static func isEmulator() -> Bool {
 #if targetEnvironment(simulator)
         // Code to execute on the Simulator
         return true
@@ -136,7 +136,7 @@ public enum Global: String {
     }
     // swiftlint:disable function_body_length
     // swiftlint:disable cyclomatic_complexity
-    public static func getDeviceName() -> String {
+    static func getDeviceName() -> String {
         switch identifier {
 #if os(iOS)
         case "iPod5,1": return "iPodTouch5"

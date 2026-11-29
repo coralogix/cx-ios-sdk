@@ -127,7 +127,7 @@ The instinct to cache is usually wrong here, and it was wrong twice:
 - The demo app's SPM graph is mostly **binary** targets (firebase-ios-sdk, grpc,
   abseil), so it was never the expensive thing. The UI build compiles in ~111s
   with every cache missing.
-- SPM and CocoaPods caches are cheap and fine. **Bump the cache key whenever you
+- SPM and CocoaPods (demo-app dependencies) caches are cheap and fine. **Bump the cache key whenever you
   change the cached paths**, or `restore-keys` will keep returning entries that
   lack the new content.
 - Shards read no cache at all — they consume the build artifact — so caching
@@ -140,17 +140,13 @@ job, pinning `ARCHS` to a single slice, and not running the unit tests twice.
 
 ## Things that will bite you
 
-- **`pod lib lint` runs the unit tests.** `Coralogix.podspec`
-  declares a `test_spec` block. Lint passes `--skip-tests`
-  because `component · unit` already covers it. If you add a `test_spec` expecting CI to run it, it won't.
 - **Build and test runners must share a CPU architecture.** Shards execute the
   build job's simulator binaries. GitHub's `-large` macOS runners are Intel;
   `macos-15` and `-xlarge` are Apple Silicon. A `lipo` check fails loudly if this
   ever diverges.
 - **Pin Xcode, never probe it.** A fallback ladder silently changes the compiler,
   so a green run proves nothing about which toolchain ran. Each CI workflow under
-  `ci.yml` pins its own — today all on macOS 15 / Xcode 16.4. The release workflow
-  `publish-pods.yml` is the exception: it runs on `macos-latest` with no Xcode pin.
+  `ci.yml` pins its own — today all on macOS 15 / Xcode 16.4.
 - **The simulator runtime is derived from the selected Xcode's SDK.** A runner
   carries runtimes newer than its SDK (18.6 and 26.x beside an 18.5 SDK); picking
   one fails at launch.

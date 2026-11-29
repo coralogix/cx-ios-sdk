@@ -4,6 +4,7 @@
 //
 //  The SDK ships as ONE module, `Coralogix`. The types a customer (or a hybrid plugin) reaches with
 //  a plain `import Coralogix` must be declared in that module, keep their names, and stay public.
+//  Everything else is internal (3.0.0); `RemovedPublicSurfaceTests` pins that side.
 //
 //  This file imports the module WITHOUT `@testable`, so it stops compiling if any type or member
 //  named below loses `public`, is renamed, or changes signature.
@@ -28,35 +29,15 @@ final class OneModuleSurfaceTests: XCTestCase {
             String(reflecting: CoralogixDomain.self),
             String(reflecting: CoralogixLogSeverity.self),
             String(reflecting: ExcludableInstrumentation.self),
-            String(reflecting: CoralogixEventType.self),
             String(reflecting: Keys.self),
-            String(reflecting: WireValues.self),
-            String(reflecting: Global.self),
             String(reflecting: Log.self),
-            String(reflecting: LogLevel.self),
-            String(reflecting: OSLogger.self),
-            String(reflecting: NoopLogger.self),
-            String(reflecting: SDKSampler.self),
-            String(reflecting: HTTPMethod.self),
-            String(reflecting: InteractionEventName.self),
-            String(reflecting: ScrollDirection.self),
         ]
         XCTAssertEqual(reflected, [
             "Coralogix.CoralogixDomain",
             "Coralogix.CoralogixLogSeverity",
             "Coralogix.ExcludableInstrumentation",
-            "Coralogix.CoralogixEventType",
             "Coralogix.Keys",
-            "Coralogix.WireValues",
-            "Coralogix.Global",
             "Coralogix.Log",
-            "Coralogix.LogLevel",
-            "Coralogix.OSLogger",
-            "Coralogix.NoopLogger",
-            "Coralogix.SDKSampler",
-            "Coralogix.HTTPMethod",
-            "Coralogix.InteractionEventName",
-            "Coralogix.ScrollDirection",
         ])
     }
 
@@ -74,8 +55,7 @@ final class OneModuleSurfaceTests: XCTestCase {
 
         // `CoralogixExporterOptions(excludeFromSampling:)` element; bridges build it from raw strings.
         XCTAssertEqual(ExcludableInstrumentation.allCases.count, 9)
-        let mapped: CoralogixEventType = ExcludableInstrumentation.errors.eventType
-        XCTAssertEqual(mapped, .error)
+        XCTAssertEqual(ExcludableInstrumentation(rawValue: "errors"), .errors)
 
         // Wire keys the hybrid plugins read by name.
         let pluginKeys: [Keys] = [
@@ -89,22 +69,11 @@ final class OneModuleSurfaceTests: XCTestCase {
             .source, .traceparentSampled, .traceparentSessionId,
         ]
         XCTAssertEqual(pluginKeys.count, 46)
-        let _: WireValues = .anrErrorType
 
-        let _: String = Global.sdk.rawValue
-
-        // Logging façade the Flutter plugin calls, and the logger types it can be pointed at.
+        // Logging façade the Flutter plugin calls.
         Log.d("plain-import guard")
-        let _: Bool = Log.isDebug
-        let _: CXLogger = Log.shared
-        let _: CXLogger = OSLogger(subsystem: OSLogger.defaultSubsystem, category: OSLogger.defaultCategory)
-        let _: CXLogger = NoopLogger()
-        XCTAssertLessThan(LogLevel.debug, LogLevel.error)
-
-        let _: Bool = SDKSampler(sampleRate: 100).shouldInitialized()
-        let _: HTTPMethod = .get
-        let _: InteractionEventName = .click
-        let _: ScrollDirection = .up
+        Log.w("plain-import guard")
+        Log.e("plain-import guard")
 
         // Deliberate masking the React Native plugin sets and reads on native views.
         let view = UIView()

@@ -7,12 +7,12 @@
 import Foundation
 
 public class Log {
-    public static var isDebug = false
+    static var isDebug = false
 
     private static let sharedLock = NSLock()
     private static var _shared: CXLogger = OSLogger()
 
-    public static var shared: CXLogger {
+    static var shared: CXLogger {
         get {
             sharedLock.lock()
             defer { sharedLock.unlock() }
@@ -146,7 +146,7 @@ public class Log {
     private static let testLogFileURL = URL(fileURLWithPath: "/tmp/coralogix_test_logs.txt")
     private static let testLogQueue = DispatchQueue(label: "com.coralogix.testlogger", qos: .utility)
 
-    public static func enableTestLogging() {
+    static func enableTestLogging() {
         testLogQueue.sync {
             isTestLoggingEnabled = true
             // Clear previous logs
@@ -154,7 +154,7 @@ public class Log {
         }
     }
 
-    public static func testLog(_ message: String) {
+    static func testLog(_ message: String) {
         testLogQueue.async {
             // Read flag under queue protection to avoid race with enable/disable
             guard isTestLoggingEnabled else { return }

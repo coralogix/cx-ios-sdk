@@ -11,7 +11,7 @@ import Foundation
 /// `URLRequest.httpMethod` and the OTel `http.method` attribute convention
 /// produce in practice; callers may construct via `HTTPMethod(rawValue:)`
 /// from a normalized string.
-public enum HTTPMethod: String, Codable {
+enum HTTPMethod: String, Codable {
     case get     = "GET"
     case post    = "POST"
     case put     = "PUT"
@@ -24,7 +24,7 @@ public enum HTTPMethod: String, Codable {
 }
 
 /// URL scheme. Matches what `URL.scheme` returns (lowercase).
-public enum URLScheme: String, Codable {
+enum URLScheme: String, Codable {
     case http
     case https
 }

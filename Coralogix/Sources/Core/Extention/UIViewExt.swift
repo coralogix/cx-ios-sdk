@@ -16,9 +16,9 @@ private let _flutterViewClass: AnyClass? =
     ?? NSClassFromString("FlutterSurfaceView")
     ?? NSClassFromString("FlutterImageView")
 
-public extension UIView {
+extension UIView {
     /// When true, this view will be masked (redacted).
-    @objc var cxMask: Bool {
+    @objc public var cxMask: Bool {
         get { (objc_getAssociatedObject(self, &kCxMaskKey) as? Bool) ?? false }
         set { objc_setAssociatedObject(self, &kCxMaskKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
     }
@@ -33,7 +33,7 @@ public extension UIView {
     /// Resolved by walking up rather than by threading state down: the mask rects are collected
     /// from a live view hierarchy per capture, and the interaction path starts from an already
     /// hit-tested leaf, so there is no shared tree to seed.
-    var isInsideMaskedSubtree: Bool {
+    public var isInsideMaskedSubtree: Bool {
         var view: UIView? = self
         while let current = view {
             if current.cxMask { return true }
@@ -243,7 +243,7 @@ public extension UIView {
     /// - Parameter windows: Test seam. nil (production) resolves the active foreground scene;
     ///   passing a list walks those windows instead, so the policy-off inputs this function
     ///   chooses can be pinned by a test with no scene available.
-    static func deliberateMaskRects(in windows: [UIWindow]? = nil) -> [CGRect]? {
+    public static func deliberateMaskRects(in windows: [UIWindow]? = nil) -> [CGRect]? {
         let view = UIView()
         guard let windows else {
             return view.collectScreenMaskRects(maskText: nil, maskAllImages: false)

@@ -6,7 +6,7 @@
 //
 import UIKit
 
-public extension UIWindow {
+extension UIWindow {
     /// Returns the top most view controller from given window's root view controller
     func visibleViewController() -> UIViewController? {
         return UIWindow.getVisibleViewControllerFrom(rootViewController: self.rootViewController)

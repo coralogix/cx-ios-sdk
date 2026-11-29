@@ -14,12 +14,17 @@ extension CoralogixRum {
         return CoralogixRum.isInitialized && Self.liveInstance === self
     }
 
+    /// Where RUM handles replay's messages, in order: making and exporting a span must never hold up the bus queue.
+    internal static let replayMessageQueue = DispatchQueue(label: "com.coralogix.rum.bus.replay-messages")
+
     /// Starts reporting `sessionManager`'s session. The first report is the sticky CurrentState, and this
     /// instance becomes the live one in the same step, so no message can reach a subscriber before it.
     internal func attachBus(to sessionManager: SessionManager) {
         let config = busConfig
         // Installed before CurrentState goes out, so a reply to it finds the handler; the handler checks liveness itself.
-        RumBus.shared.setRumHandler { [weak self] message in self?.handleReplayMessage(message) }
+        RumBus.shared.setRumHandler { [weak self] message in
+            Self.replayMessageQueue.async { self?.handleReplayMessage(message) }
+        }
         sessionManager.attachBus(initial: { [weak self] session in
             guard let self else { return }
             Self.liveInstanceLock.lock()
@@ -79,7 +84,7 @@ extension CoralogixRum {
         return (options?.publicKey ?? "", options?.coralogixDomain.rawValue ?? "", options?.proxyUrl, options?.application ?? "")
     }
 
-    /// Runs on the bus queue with no lock held. Only the live instance acts; the checks here cover a message
+    /// Runs on `replayMessageQueue` with no lock held. Only the live instance acts; the checks here cover a message
     /// that was queued while this instance was live and is handled after it stopped being so.
     internal func handleReplayMessage(_ message: ReplayToRum) {
         guard isLive, let sessionManager else { return }
