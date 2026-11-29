@@ -17,10 +17,6 @@ omitted; the focus here is user-facing behavior changes.
 - Error, crash and ANR events no longer attach a screenshot.
 - The `CoralogixRum` session replay methods are removed: `startRecording`, `stopRecording`, `captureEvent`, `isSRRecording`, `isSRInitialized`, `update(sessionId:)` and the screenshot counter methods.
 
-### Added
-- `CoralogixRum.getConfig()` returns the options the SDK is running with, or `nil` before initialization and after `shutdown()`.
-- `CoralogixExporterOptions.coralogixDomain`, `publicKey` and `application` are now readable (read-only) from outside the SDK, alongside `proxyUrl`.
-
 ## [2.24.4] - 2026-11-22
 
 ### Fixed

@@ -10,11 +10,15 @@ import Foundation
 /// A scalar value of a `ReplaySettings` entry (string | number | boolean | null).
 @_spi(RumBus) public enum RumBusScalar: Sendable, Equatable { case string(String), number(Double), bool(Bool), null }
 
-/// RUM to replay messages.
+/// Whether recording really started or stopped (`RecordingStateChanged`).
+@_spi(RumBus) public enum RumBusRecordingState: String, Sendable, Equatable { case start, stop }
+
+/// RUM to replay messages. `domain` is the configured Coralogix domain's base URL.
 @_spi(RumBus) public enum RumToReplay: Sendable, Equatable {
-    case currentState(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool, currentScreen: String?, maskTag: String)
+    case currentState(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool, maskTag: String,
+                      publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
     case sessionChanged(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool)
-    case viewChanged(screen: String)
+    case configUpdate(publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
     case shuttingDown
     case flushing
 }
@@ -22,7 +26,7 @@ import Foundation
 /// Replay to RUM messages.
 @_spi(RumBus) public enum ReplayToRum: Sendable, Equatable {
     case recordingStarted(sessionId: String)
-    case recordingStopped(sessionId: String)
+    case recordingStateChanged(sessionId: String, state: RumBusRecordingState, reason: String)
     case screenshotTaken(screenshotId: String, sessionId: String, timestamp: Int)
     case replaySettings(settings: [String: RumBusScalar])
 }
@@ -31,7 +35,6 @@ import Foundation
 @_spi(RumBus) public final class RumBusSubscription: @unchecked Sendable {
     fileprivate let handler: @Sendable (RumToReplay) -> Void
     fileprivate var cancelled = false
-    fileprivate var hasState = false // got a CurrentState: a later (re)initialize sends SessionChanged instead
     private weak var bus: RumBus?
 
     fileprivate init(_ handler: @escaping @Sendable (RumToReplay) -> Void, _ bus: RumBus) {
@@ -64,7 +67,6 @@ import Foundation
         defer { lock.unlock() }
         subs.append(sub)
         if let sticky {
-            sub.hasState = true
             queue.async { [weak self] in self?.deliver(sticky, to: sub) }
         }
         return sub
@@ -94,30 +96,27 @@ import Foundation
         lock.unlock()
     }
 
-    /// RUM publishes to replay and the bus keeps the sticky state current. `.currentState` means "RUM initialized":
-    /// subscribers that already had one get a SessionChanged instead. `.shuttingDown` clears the sticky state.
+    /// RUM publishes to replay and the bus keeps the sticky state current: `.currentState` replaces it,
+    /// SessionChanged and ConfigUpdate update it, `.shuttingDown` clears it.
     internal func rumPublish(_ message: RumToReplay) {
         lock.lock()
         defer { lock.unlock() }
-        var perSub: (RumBusSubscription) -> RumToReplay = { _ in message }
         switch (message, sticky) {
-        case let (.currentState(id, start, kept, idle, _, _), _):
-            let initial = message
-            perSub = { $0.hasState ? .sessionChanged(sessionId: id, sessionStartTime: start, kept: kept, idle: idle) : initial }
+        case (.currentState, _):
             sticky = message
-        case let (.sessionChanged(id, start, kept, idle), .currentState(_, _, _, _, screen, mask)?):
-            sticky = .currentState(sessionId: id, sessionStartTime: start, kept: kept, idle: idle, currentScreen: screen, maskTag: mask)
-        case let (.viewChanged(screen), .currentState(id, start, kept, idle, _, mask)?):
-            sticky = .currentState(sessionId: id, sessionStartTime: start, kept: kept, idle: idle, currentScreen: screen, maskTag: mask)
+        case let (.sessionChanged(id, start, kept, idle), .currentState(_, _, _, _, mask, key, domain, proxy, app)?):
+            sticky = .currentState(sessionId: id, sessionStartTime: start, kept: kept, idle: idle, maskTag: mask,
+                                   publicKey: key, domain: domain, proxyUrl: proxy, applicationName: app)
+        case let (.configUpdate(key, domain, proxy, app), .currentState(id, start, kept, idle, mask, _, _, _, _)?):
+            sticky = .currentState(sessionId: id, sessionStartTime: start, kept: kept, idle: idle, maskTag: mask,
+                                   publicKey: key, domain: domain, proxyUrl: proxy, applicationName: app)
         case (.shuttingDown, _):
             sticky = nil
         default:
             break
         }
         for sub in subs {
-            let m = perSub(sub)
-            if case .currentState = m { sub.hasState = true }
-            queue.async { [weak self] in self?.deliver(m, to: sub) }
+            queue.async { [weak self] in self?.deliver(message, to: sub) }
         }
     }
 

@@ -75,9 +75,6 @@ public class CoralogixRum {
     internal static let liveInstanceLock = NSLock()
     /// Serialises init and shutdown like Android's synchronized initialize/shutdown; recursive so a re-entrant call cannot deadlock.
     private static let lifecycleLock = NSRecursiveLock()
-    /// The raw name of the last view the bus announced; dedup is on the raw name, the message carries the masked one.
-    internal var busScreenRaw: String?
-    internal let busScreenLock = NSLock()
 
     /// CX-35956: `getCustomTracer()` may succeed only once per SDK lifecycle (`shutdown()` clears).
     private static var customTracerIssued = false
@@ -113,7 +110,7 @@ public class CoralogixRum {
         sessionManager: @autoclosure () -> SessionManager? = SessionManager.forLaunch()
     ){
         CoralogixRum.lifecycleLock.lock(); defer { CoralogixRum.lifecycleLock.unlock() }
-        // One SDK per process: check-and-claim in one hold so racing inits cannot both start (not via getConfig(): NSLock is not reentrant).
+        // One SDK per process: check-and-claim in one hold so racing inits cannot both start.
         CoralogixRum.liveInstanceLock.lock()
         let busy = CoralogixRum.initClaimed || (CoralogixRum.isInitialized && CoralogixRum.liveInstance != nil)
         if !busy { CoralogixRum.initClaimed = true }
@@ -331,7 +328,8 @@ public class CoralogixRum {
         let spanProcessor = BatchSpanProcessor(
             spanExporter: exporter,
             scheduleDelay: Double(Global.BatchSpan.scheduleDelay.rawValue),
-            maxExportBatchSize: Global.BatchSpan.maxExportBatchSize.rawValue
+            maxExportBatchSize: Global.BatchSpan.maxExportBatchSize.rawValue,
+            scheduledExportCallback: { [weak self] in self?.publishToBus(.flushing) }
         )
         
         // Installed directly, not wrapped in `parentBased`: a parent-based sampler would inherit the
@@ -574,12 +572,12 @@ public class CoralogixRum {
     /// flush attempt (successful or not) finishes. Called automatically when a crash
     /// is reported; hybrid bridges call it before a fatal error terminates the process.
     public func flush(completion: (() -> Void)? = nil) {
-        if self.isInitialized { self.publishToBus(.flushing) }
         self.flushSpans(completion: completion)
     }
 
-    /// The export `flush` performs, for RUM's own flushes (background, crash): those are not the app's.
+    /// Every RUM flush (the app's, background, crash) tells replay to flush too.
     internal func flushSpans(completion: (() -> Void)? = nil) {
+        self.publishToBus(.flushing)
         guard self.isInitialized, let tracerProviderSdk = self.tracerProviderSdk else {
             completion?()
             return
@@ -672,7 +670,9 @@ public class CoralogixRum {
     
     public func setApplicationContext(application: String, version: String) {
         guard self.isInitialized else { return }
+        let applicationChanged = self.options?.application != application
         self.coralogixExporter?.update(application: application, version: version)
+        if applicationChanged { self.publishConfigUpdateToBus() }
     }
 
     /// Reports a network request from a hybrid platform (Flutter / React Native).
@@ -877,15 +877,6 @@ public class CoralogixRum {
         return CoralogixCustomTracer(rum: self, ignoredInstruments: ignoredInstruments)
     }
     
-    /// The options the SDK is running with: the most recently initialized instance's, including later
-    /// changes such as `setApplicationContext`. `nil` before initialization and after `shutdown()`.
-    public static func getConfig() -> CoralogixExporterOptions? {
-        liveInstanceLock.lock()
-        let live = isInitialized ? liveInstance : nil
-        liveInstanceLock.unlock()
-        return live?.options
-    }
-
     // MARK: - Spans & Attributes
     internal var options: CoralogixExporterOptions? { return self.coralogixExporter?.getOptions() }
     

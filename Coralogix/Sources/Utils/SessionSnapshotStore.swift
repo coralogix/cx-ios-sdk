@@ -121,6 +121,13 @@ final class SessionSnapshotStore {
         return slotLocked(for: sessionId).flatMap { self[keyPath: $0] }
     }
 
+    /// The record an earlier launch left for `sessionId`, as read at init.
+    func earlierLaunchRecord(for sessionId: String) -> SessionSnapshotRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        return earlierRecords.values.first { $0.sessionId == sessionId }
+    }
+
     /// Moves the error count recorded for `sessionId` by `delta`, never below zero, so a second
     /// error in the same retired session counts on from the first. Returns the updated record,
     /// or nil when there is no record of the session. This launch's record is written through, so

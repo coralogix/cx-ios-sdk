@@ -171,8 +171,8 @@ class CxRumBuilder {
         if let name = otel.getAttribute(forKey: Keys.internalEventName.rawValue) as? String {
             let data = (otel.getAttribute(forKey: Keys.internalEventData.rawValue) as? String)
                 .flatMap { $0.data(using: .utf8) }
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            return InternalContext(eventName: name, data: data ?? [:])
+                .flatMap { try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }
+            return InternalContext(eventName: name, data: data ?? [String: Any]())
         }
         return InternalContext(eventName: Keys.initKey.rawValue, data: options.getInitData())
     }

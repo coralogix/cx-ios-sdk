@@ -389,7 +389,9 @@ final class ReplayMessagesTests: XCTestCase {
     /// RED-now. A screenshot of the previous session is exported under that session, with its own time; one
     /// naming neither the current nor the previous session exports nothing.
     func testScreenshotTaken_previousSession_isExportedUnderIt_foreignIsDropped() throws {
-        let (rum, uploader) = try start()
+        let sm = Self.sessionManager()
+        Self.backdate(sm, seconds: 30) // an event is never dated before its session starts
+        let (rum, uploader) = try start(sm: sm)
         let first = try XCTUnwrap(rum.sessionManager?.currentSessionId)
         rum.createNewSession()
         let second = try XCTUnwrap(rum.sessionManager?.currentSessionId)

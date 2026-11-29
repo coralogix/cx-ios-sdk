@@ -372,6 +372,9 @@ public class SessionManager {
     /// Both guarded by `sessionLock`. Nil while no bus is attached.
     private var busChanged: ((BusSession) -> Void)?
     private var lastBusSession: BusSession?
+    /// What the bus reports as idle: set by the idle check, cleared by every rotation, so a new session
+    /// always starts not idle. Guarded by `sessionLock`.
+    private var busIdle = false
 
     /// Starts reporting this manager's session changes to `changed`, and hands the session as it stands to
     /// `initial` first. Both run under `sessionLock`, so no change can come between them or out of order.
@@ -398,7 +401,7 @@ public class SessionManager {
         return BusSession(sessionId: current.sessionId,
                           creationDate: current.sessionCreationDate,
                           kept: _isSessionSampledIn,
-                          idle: isIdle)
+                          idle: busIdle)
     }
 
     /// Reports the session if it differs from what the bus last heard. PRECONDITION: caller holds `sessionLock`.
@@ -419,7 +422,9 @@ public class SessionManager {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         guard busChanged != nil else { return }
-        if isIdle { publishBusSessionLocked() } else { armIdleCheckLocked() }
+        guard isIdle else { return armIdleCheckLocked() }
+        busIdle = true
+        publishBusSessionLocked()
     }
     
     public convenience init() {
@@ -457,31 +462,36 @@ public class SessionManager {
         return self.hasRecording
     }
 
-    /// The latest recorded sessions, oldest first; only the current and the previous one matter.
-    private var recordedSessions: [String] = []
+    /// The latest recorded sessions, oldest first; only the current and the previous one matter. Process-wide,
+    /// so a re-init, which builds a new manager, still reports them. Guarded by `recordedSessionsLock`.
+    private static var recordedSessions: [String] = []
+    private static let recordedSessionsLock = NSLock()
 
     /// Replay recorded `sessionId`. The latest two stay remembered so a late event of the previous session still reports it.
     func markRecorded(_ sessionId: String) {
-        countersLock.lock()
-        recordedSessions.removeAll { $0 == sessionId }
-        recordedSessions.append(sessionId)
-        if recordedSessions.count > 2 { recordedSessions.removeFirst(recordedSessions.count - 2) }
-        countersLock.unlock()
+        Self.recordedSessionsLock.lock()
+        Self.recordedSessions.removeAll { $0 == sessionId }
+        Self.recordedSessions.append(sessionId)
+        if Self.recordedSessions.count > 2 { Self.recordedSessions.removeFirst(Self.recordedSessions.count - 2) }
+        Self.recordedSessionsLock.unlock()
         if sessionId == currentSessionId { hasRecording = true }
     }
 
-    /// Whether an event of `sessionId` reports a recording. Asked against the event's own session, not the live one.
+    /// Whether an event of `sessionId` reports a recording. Asked against the event's own session, not the live one;
+    /// a session of an earlier launch (a recovered crash or hang) answers from its persisted record.
     func hasRecording(forSession sessionId: String) -> Bool {
-        countersLock.lock()
-        defer { countersLock.unlock() }
-        return recordedSessions.contains(sessionId)
+        Self.recordedSessionsLock.lock()
+        let remembered = Self.recordedSessions.contains(sessionId)
+        Self.recordedSessionsLock.unlock()
+        return remembered || snapshotStore.earlierLaunchRecord(for: sessionId)?.hasRecording == true
     }
 
-    func forgetRecordedSessions() {
-        countersLock.lock()
-        recordedSessions = []
-        countersLock.unlock()
-        hasRecording = false
+    /// Whether `sessionId` is the live session or the one right before it, after any rotation that is due.
+    func isCurrentOrPreviousSession(_ sessionId: String) -> Bool {
+        _ = getSessionMetadata()
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return sessionMetadata?.sessionId == sessionId || prevSessionMetadata?.sessionId == sessionId
     }
     
     public func incrementErrorCounter() {
@@ -744,6 +754,7 @@ public class SessionManager {
             }
         }
         self.prevSessionMetadata = self.sessionMetadata
+        self.busIdle = false
         let newSessionId = self.pendingLaunchSessionId ?? UUID().uuidString.lowercased()
         self.pendingLaunchSessionId = nil
         self.sessionMetadata = SessionMetadata(sessionId: newSessionId,

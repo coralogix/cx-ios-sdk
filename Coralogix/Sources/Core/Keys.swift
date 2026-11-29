@@ -282,6 +282,9 @@ public enum Keys: String {
     case fingerPrint
     case event
     case initKey = "init"
+    case sessionReplayInit = "session_replay_init"
+    case recordingStart = "recording-start"
+    case recordingStop = "recording-stop"
     case image
     case version
     case instrumentations

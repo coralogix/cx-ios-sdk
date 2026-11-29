@@ -44,16 +44,16 @@ public struct CoralogixExporterOptions {
     let ignoreErrors: [String]?
     
     /// Coralogix account domain
-    public let coralogixDomain: CoralogixDomain
+    let coralogixDomain: CoralogixDomain
     
     /// Coralogix token
-    public internal(set) var publicKey: String
+    var publicKey: String
     
     /// Environment
     let environment: String
     
     /// Application name
-    public internal(set) var application: String
+    var application: String
     
     /// Appliaction version
     var version: String
