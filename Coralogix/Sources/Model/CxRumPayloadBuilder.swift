@@ -62,7 +62,11 @@ struct CxRumPayloadBuilder {
         addMeasurementContext(to: &result)
     }
     
+    /// A replay screenshot carries no view: it may belong to the previous session, whose view is gone.
+    private var carriesView: Bool { rum.eventContext.type != .screenshot }
+
     private func addViewManagerContext(to result: inout [String: Any]) {
+        guard carriesView else { return }
         // Frozen view wins; only non-SDK spans (no frozen view) fall back to the live ViewManager.
         // Native and hybrid (RN/Flutter setView-fed) events both carry a frozen view.
         if let viewName = rum.viewName {
@@ -157,7 +161,7 @@ struct CxRumPayloadBuilder {
     // distinguish "no view yet" from "view #0".
     private func addProductAnalyticsFields(to result: inout [String: Any]) {
         result[Keys.isNavigationEvent.rawValue] = rum.isNavigationEvent
-        if let viewNumber = rum.viewNumber {
+        if carriesView, let viewNumber = rum.viewNumber {
             result[Keys.viewNumber.rawValue] = viewNumber
         }
     }
