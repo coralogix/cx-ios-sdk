@@ -56,7 +56,6 @@ enum Keys: String {
     case isInitialized = "Is Initialized"
     case isRecording = "Is Recording"
     case maskUI = "Mask UI"
-    case testSessionSampler   = "Test Session Sampler"
     case requestWithHeaderCapture = "Request with header/payload capture"
     case customSpans = "Custom Spans"
     case tracesExporter = "Traces Exporter"
