@@ -8,6 +8,7 @@
 //
 
 #import "CRXConcurrentCrashGuard.h"
+#include <errno.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
@@ -25,13 +26,18 @@ static const int crx_guardedSignals[] = {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEG
 /// from turning the crash into a hang.
 static const unsigned crx_waitSeconds = 10;
 
-/// How long the thread whose crash is handled lets the others run before it stops them. A thread
-/// that faulted at about the same moment may still be in the kernel, on its way to a handler:
-/// stopping it does not stop that, and once PLCrashReporter has reset the crash signals it gets
-/// the default action, which ends the process in the middle of the report. Given this time, it
-/// reaches the guard instead and waits there.
-/// shortcut: a fixed time covers a thread the scheduler delays for less than it; measured enough
-/// on a simulator with every core busy. Lengthen it if a concurrent crash still goes unreported.
+/// How long the thread whose crash is handled waits, with the other threads stopped, before it
+/// hands over. A thread that faulted at about the same moment may still be in the kernel, on its
+/// way to a handler: stopping it does not stop that delivery, and once PLCrashReporter has reset
+/// the crash signals it would get the default action, which ends the process in the middle of the
+/// report. The wait lets the kernel finish posting that signal while the guard is still the
+/// installed action; the stopped thread then stays stopped until the report is written, and only
+/// dies from the reset action after it.
+/// Stopping first keeps every other thread as it was when the crash happened, for the report.
+/// Not covered: a thread created after the threads are listed, which runs on and can fault while
+/// the report is written.
+/// shortcut: a fixed time covers a delivery the kernel finishes within it; measured enough on a
+/// simulator with every core busy. Lengthen it if a concurrent crash still goes unreported.
 static const long crx_graceNanoseconds = 100 * 1000 * 1000;
 
 /// Written by `install` before the guard is installed for that signal, and read-only afterwards.
@@ -107,6 +113,14 @@ static void crx_resume(crx_suspension suspension) {
                   sizeof(thread_t) * suspension.count);
 }
 
+/// Sleeps for `nanoseconds` even when a signal cuts the sleep short; leaves errno as it found it.
+static void crx_wait(long nanoseconds) {
+    int savedErrno = errno;
+    struct timespec remaining = {0, nanoseconds};
+    while (nanosleep(&remaining, &remaining) == -1 && errno == EINTR) {}
+    errno = savedErrno;
+}
+
 static void crx_guardHandler(int signo, siginfo_t *info, void *uap) {
     uintptr_t current = (uintptr_t)pthread_self();
     for (;;) {
@@ -131,11 +145,8 @@ static void crx_guardHandler(int signo, siginfo_t *info, void *uap) {
         // The other crash was survived after all; this thread's fault is handled in its turn.
     }
 
-    // Before handing over: PLCrashReporter resets every crash signal to its default action as it
-    // starts, and a thread that faulted after that would end the process mid-report.
-    struct timespec grace = {0, crx_graceNanoseconds};
-    nanosleep(&grace, NULL);
     crx_suspension suspension = crx_suspendOtherThreads();
+    crx_wait(crx_graceNanoseconds);
     crx_handOver(signo, info, uap);
     // A handler that took the guard off this signal (PLCrashReporter resets it to the default and
     // re-raises) has ended the crash: the process dies as this handler returns. Releasing the
