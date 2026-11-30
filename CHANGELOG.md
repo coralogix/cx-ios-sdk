@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.25.2] - 2026-11-30
+
+### Fixed
+- Network events now carry the user set with `setUserContext` when the request started, including requests that fail without a response; previously they kept the user from initialization.
+
 ## [2.25.1] - 2026-11-29
 
 ### Fixed
