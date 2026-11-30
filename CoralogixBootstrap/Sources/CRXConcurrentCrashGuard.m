@@ -26,18 +26,10 @@ static const int crx_guardedSignals[] = {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEG
 /// from turning the crash into a hang.
 static const unsigned crx_waitSeconds = 10;
 
-/// How long the thread whose crash is handled waits, with the other threads stopped, before it
-/// hands over. A thread that faulted at about the same moment may still be in the kernel, on its
-/// way to a handler: stopping it does not stop that delivery, and once PLCrashReporter has reset
-/// the crash signals it would get the default action, which ends the process in the middle of the
-/// report. The wait lets the kernel finish posting that signal while the guard is still the
-/// installed action; the stopped thread then stays stopped until the report is written, and only
-/// dies from the reset action after it.
-/// Stopping first keeps every other thread as it was when the crash happened, for the report.
-/// Not covered: a thread created after the threads are listed, which runs on and can fault while
-/// the report is written.
-/// shortcut: a fixed time covers a delivery the kernel finishes within it; measured enough on a
-/// simulator with every core busy. Lengthen it if a concurrent crash still goes unreported.
+/// How long the crashing thread waits, with the other threads stopped, before it hands over. A
+/// thread that faulted at the same moment may still have its signal in flight; the wait keeps the
+/// guard installed until the kernel has posted it, so that thread stays stopped until the report
+/// is written instead of ending the process mid-report under the reset default action.
 static const long crx_graceNanoseconds = 100 * 1000 * 1000;
 
 /// Written by `install` before the guard is installed for that signal, and read-only afterwards.
