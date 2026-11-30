@@ -251,7 +251,7 @@ Block if the README doesn't reflect the current state of the SDK, or if it expla
 
 ## Distribution
 
-New versions ship through SPM only. CocoaPods trunk takes no new versions, so nothing is pushed there; the three podspecs are still linted on every PR to check the SDK can be consumed through CocoaPods, but that check does not gate the PR. Version numbers must be kept in sync across all three `.podspec` files and the `CoralogixRum` source constant (`Global.sdk` in `CoralogixInternal/Sources/Utils.swift`). `Package.swift` has no version string — SPM versioning is driven by git tags.
+New versions ship through SPM only. CocoaPods trunk stops accepting new versions on 2026-12-02, so we no longer push there; the three podspecs are still linted on every PR to check the SDK can be consumed through CocoaPods, but that check does not gate the PR. Version numbers must be kept in sync across all three `.podspec` files and the `CoralogixRum` source constant (`Global.sdk` in `CoralogixInternal/Sources/Utils.swift`). `Package.swift` has no version string — SPM versioning is driven by git tags.
 
 ## Keeping the team rules in sync
 

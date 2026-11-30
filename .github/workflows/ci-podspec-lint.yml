@@ -2,7 +2,7 @@ name: Podspec Lint
 
 # Reusable. Lints the three podspecs as parallel matrix jobs.
 #
-# The pods are no longer published to trunk (it takes no new versions); this
+# The pods are no longer published to trunk (read-only from 2026-12-02); this
 # only checks that the SDK can still be consumed through CocoaPods. ci.yml does
 # not gate on it.
 #
