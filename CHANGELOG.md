@@ -11,7 +11,7 @@ omitted; the focus here is user-facing behavior changes.
 ## [2.25.1] - 2026-11-29
 
 ### Fixed
-- The SDK no longer reports a network request to `https://example.com` when the app starts. The app never made this request.
+- The SDK no longer reports an unnecessary network request while it initializes.
 
 ## [2.25.0] - 2026-11-24
 
