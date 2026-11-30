@@ -28,9 +28,6 @@ pod lib lint Coralogix.podspec --include-podspecs=CoralogixInternal.podspec
 
 # Build xcframeworks for distribution
 ./build.sh
-
-# Interactive CocoaPods publish (lint + trunk push)
-./lint_and_push_cocoapods.sh
 ```
 
 Toolchains are pinned per workflow, not shared: tests and the demo-app build run
@@ -254,7 +251,7 @@ Block if the README doesn't reflect the current state of the SDK, or if it expla
 
 ## Distribution
 
-Three podspecs must be published in order (`CoralogixInternal` → `SessionReplay` + `Coralogix`) with CDN propagation waits between steps. The `lint_and_push_cocoapods.sh` script handles this interactively. Version numbers must be kept in sync across all three `.podspec` files and the `CoralogixRum` source constant (`Global.sdk` in `CoralogixInternal/Sources/Utils.swift`). `Package.swift` has no version string — SPM versioning is driven by git tags.
+New versions ship through SPM only. CocoaPods trunk stops accepting new versions on 2026-12-02, so we no longer push there; the three podspecs are still linted on every PR to check the SDK can be consumed through CocoaPods, but that check does not gate the PR. Version numbers must be kept in sync across all three `.podspec` files and the `CoralogixRum` source constant (`Global.sdk` in `CoralogixInternal/Sources/Utils.swift`). `Package.swift` has no version string — SPM versioning is driven by git tags.
 
 ## Keeping the team rules in sync
 

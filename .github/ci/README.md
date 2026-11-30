@@ -8,7 +8,8 @@ dispatch.
 ci.yml ─┬─ ci-component-unit.yml   SPM unit tests
         ├─ ci-ui-tests.yml         XCUITest, tiers: component + smoke + soak
         │                          (a `quarantine` tier exists and never runs)
-        ├─ ci-podspec-lint.yml     the three podspecs, in parallel
+        ├─ ci-podspec-lint.yml     the three podspecs, in parallel (reported,
+        │                          does not gate ci-passed)
         ├─ ci-tvos-build.yml       tvOS: library build (device + simulator) and
         │                          DemoAppTvOS smoke against the schema-validator
         └─ ci-passed               the required status check

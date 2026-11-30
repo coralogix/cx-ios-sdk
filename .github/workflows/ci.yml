@@ -35,6 +35,9 @@ jobs:
     secrets:
       demoapp_api_key: ${{ secrets.DEMOAPP_API_KEY }}
 
+  # Reported but never gating: ci-passed does not need it. CocoaPods trunk is
+  # read-only from 2026-12-02, so the SDK ships through SPM only, and a pod that stops
+  # building is something to see, not a reason to block a PR.
   podspec-lint:
     uses: ./.github/workflows/ci-podspec-lint.yml
 
@@ -48,7 +51,7 @@ jobs:
     # The real gate. Runs even when something upstream fails so it always
     # reports rather than being skipped into a pending state.
     if: always()
-    needs: [component-unit, ui-tests, podspec-lint, tvos-build]
+    needs: [component-unit, ui-tests, tvos-build]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all CI jobs passed
