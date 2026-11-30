@@ -23,6 +23,16 @@ omitted; the focus here is user-facing behavior changes.
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
 - The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 
+## [2.25.2] - 2026-11-30
+
+### Fixed
+- Network events now carry the user set with `setUserContext` when the request started, including requests that fail without a response; previously they kept the user from initialization.
+
+## [2.25.1] - 2026-11-29
+
+### Fixed
+- The SDK no longer reports an unnecessary network request while it initializes.
+
 ## [2.25.0] - 2026-11-24
 
 ### Added

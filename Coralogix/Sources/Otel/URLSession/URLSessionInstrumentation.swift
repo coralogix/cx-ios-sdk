@@ -211,7 +211,13 @@ public class URLSessionInstrumentation {
         // existing swizzled closures pick up the latest configuration.
         guard !Self.urlSessionClassesSwizzled else { return }
         Self.urlSessionClassesSwizzled = true
-        
+
+        // Class discovery creates a probe task. It must run before the task-factory swizzles below,
+        // or the probe is instrumented like an app request and reported as a network span.
+        // Only the names are read here; resolving them may wait for the main thread, which must not
+        // hold back the swizzles that do not need it.
+        let taskClassNames = discoverTaskClassNames()
+
         if #available(OSX 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *) {
             safeSwizzle(operation: "URLSession create task methods") {
                 injectIntoNSURLSessionCreateTaskMethods()
@@ -235,7 +241,7 @@ public class URLSessionInstrumentation {
         }
         
         safeSwizzle(operation: "URLSessionTask setState: (hybrid approach)") {
-            injectIntoNSURLSessionTaskSetState()
+            injectIntoNSURLSessionTaskSetState(taskClassNames: taskClassNames)
         }
     }
     
@@ -832,18 +838,13 @@ public class URLSessionInstrumentation {
     
     // MARK: - Hybrid Approach: setState: Swizzling for Universal Coverage
     
-    /// Discovers NSURLSessionTask classes to swizzle using safe two-phase approach
-    /// Phase 1: Discover class names (safe on any thread)
-    /// Phase 2: Convert to classes on main thread (prevents +initialize issues)
+    /// Phase 2 of task class discovery: converts the names from `discoverTaskClassNames()` to classes
+    /// on the main thread (prevents +initialize issues)
     /// THREAD-SAFE: Called within swizzleLock, protected from concurrent access
     ///
     /// - Important: **Must be called on main thread** for optimal performance
     /// - Calling from background thread will block until main thread is available
-    private func discoverTaskClassesToSwizzle() -> [AnyClass] {
-        // Best Practice: Work with class names first, convert to classes on main thread
-        // This prevents +initialize side effects on background threads
-        let classNames = discoverTaskClassNames()
-        
+    private func resolveTaskClasses(named classNames: [String]) -> [AnyClass] {
         // CRITICAL: NSClassFromString must be called on main thread
         // Calling NSClassFromString off main thread can trigger +initialize → CRASH or undefined behavior
         if Thread.isMainThread {
@@ -871,6 +872,7 @@ public class URLSessionInstrumentation {
         
         // SAFETY: Create a dummy task to discover its actual class (use valid URL)
         // No network request is actually sent, this is just for class discovery
+        // NetworkInstrumentationUITests checks no log reports this host; keep the two in step.
         guard let dummyURL = URL(string: "https://example.com") else {
             Log.w("[URLSessionInstrumentation] Failed to create URL for class discovery")
             return []
@@ -923,8 +925,8 @@ public class URLSessionInstrumentation {
     
     /// Swizzles setState: on discovered task classes for universal coverage (Alamofire, AFNetworking, etc.)
     /// This provides fallback logging when completion handlers or delegates don't fire
-    private func injectIntoNSURLSessionTaskSetState() {
-        let classesToSwizzle = discoverTaskClassesToSwizzle()
+    private func injectIntoNSURLSessionTaskSetState(taskClassNames: [String]) {
+        let classesToSwizzle = resolveTaskClasses(named: taskClassNames)
         
         guard !classesToSwizzle.isEmpty else {
             Log.w("[URLSessionInstrumentation] No task classes discovered for setState: swizzling")
