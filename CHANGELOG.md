@@ -23,6 +23,11 @@ omitted; the focus here is user-facing behavior changes.
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
 - The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 
+## [2.26.2] - 2026-12-01
+
+### Fixed
+- Network requests that fail without a response (for example a timeout or no connection) now carry the configured `environment`.
+
 ## [2.26.1] - 2026-12-01
 
 ### Changed

@@ -131,6 +131,30 @@ final class CoralogixRumTests: XCTestCase {
                        "Clearing the user must clear it on network spans too")
     }
 
+    func testFailedNetworkRequest_carriesEnvironment() throws {
+        let coralogixRum = CoralogixRum(options: try XCTUnwrap(options))
+        XCTAssertTrue(CoralogixRum.getCurrentInstance() === coralogixRum)
+        let configuration = URLSessionInstrumentationConfiguration(
+            spanCustomization: CoralogixRum.spanCustomizationStatic,
+            shouldInjectTracingHeaders: { _ in false },
+            tracer: TracerProviderSdk().get(instrumentationName: "CoralogixRumTests")
+        )
+        let instrumentation = URLSessionInstrumentation(configuration: configuration)
+        let request = URLRequest(url: URL(string: "https://api.example.com/users")!)
+        let taskId = UUID().uuidString
+        _ = URLSessionLogger.processAndLogRequest(request, sessionTaskId: taskId,
+                                                  instrumentation: instrumentation, shouldInjectHeaders: false)
+        let span = try XCTUnwrap(URLSessionLogger.runningSpansQueue.sync { URLSessionLogger.runningSpans[taskId] } as? any ReadableSpan)
+
+        URLSessionLogger.logError(URLError(.timedOut), dataOrFile: nil, statusCode: 0,
+                                  instrumentation: instrumentation, sessionTaskId: taskId)
+
+        let spanData = span.toSpanData()
+        XCTAssertTrue(spanData.hasEnded, "logError must end the span")
+        XCTAssertEqual(spanData.attributes[Keys.environment.rawValue]?.description, "PROD",
+                       "A request that fails without a response must still carry the environment")
+    }
+
     func testSetLabels() {
         let coralogixRum = CoralogixRum(options: options!)
         if let labels = coralogixRum.coralogixExporter?.getOptions().labels {
