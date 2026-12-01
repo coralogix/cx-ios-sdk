@@ -84,4 +84,24 @@ final class GlobalTests: XCTestCase {
          let result = Global.isURLMatchesRegexPattern(string: url, regexs: patterns)
          XCTAssertFalse(result, "Expected result to be false on invalid URL input.")
      }
+
+    func test_modelIdentifier_onSimulator_usesSimulatedDevice() {
+        let model = Global.modelIdentifier(machine: "arm64", environment: ["SIMULATOR_MODEL_IDENTIFIER": "iPhone17,1"])
+        XCTAssertEqual(model, "iPhone17,1")
+    }
+
+    func test_modelIdentifier_onDevice_usesMachine() {
+        XCTAssertEqual(Global.modelIdentifier(machine: "iPhone17,1", environment: [:]), "iPhone17,1")
+    }
+
+    func test_identifier_reportsTheDeviceModel() {
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(Global.identifier, ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"])
+        #else
+        var system = utsname()
+        uname(&system)
+        let machine = withUnsafeBytes(of: system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        XCTAssertEqual(Global.identifier, machine)
+        #endif
+    }
 }

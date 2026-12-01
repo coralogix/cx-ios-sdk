@@ -669,7 +669,7 @@ class CxRumBuilderTests: XCTestCase {
         XCTAssertNil(payload["mobile_sdk"])
     }
 
-    func test_payload_onTvOS_omitsBatteryAndUserAgentPlaceholders() throws {
+    func test_payload_onTvOS_omitsBatteryButKeepsUserAgent() throws {
         let cxRum = try XCTUnwrap(makeSUT(currentTime: Date(), eventType: "log")?.build())
 
         var tvBuilder = CxRumPayloadBuilder(rum: cxRum, viewManager: mockViewManager, os: "tvos")
@@ -677,8 +677,8 @@ class CxRumBuilderTests: XCTestCase {
         let tvState = try XCTUnwrap(tv[Keys.deviceState.rawValue] as? [String: Any])
         let tvDevice = try XCTUnwrap(tv[Keys.deviceContext.rawValue] as? [String: Any])
         XCTAssertEqual(Set(tvState.keys), [Keys.networkType.rawValue])
-        XCTAssertEqual(Set(tvDevice.keys),
-                       Set(cxRum.deviceContext.getDictionary().keys).subtracting([Keys.userAgent.rawValue]))
+        XCTAssertEqual(Set(tvDevice.keys), Set(cxRum.deviceContext.getDictionary().keys))
+        XCTAssertEqual(tvDevice[Keys.userAgent.rawValue] as? String, UserAgentManager.shared.getUserAgent())
 
         var iosBuilder = CxRumPayloadBuilder(rum: cxRum, viewManager: mockViewManager, os: "ios")
         let ios = iosBuilder.build()

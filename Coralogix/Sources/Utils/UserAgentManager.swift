@@ -6,63 +6,70 @@
 //
 import Foundation
 import CoralogixInternal
-#if os(iOS)
-import WebKit
+#if canImport(UIKit)
+import UIKit
 #endif
 
+/// Builds the user agent once, synchronously, from system APIs, in the format shared with
+/// the Android SDK: `<runtime>/<version> (<kernel>; <osName> <osVersion>; <model> Build/<buildId>)`.
 public class UserAgentManager: NSObject {
-    // A private variable to hold the user agent string.
-    private var cachedUserAgent: String?
-
-    // A private queue for any asynchronous work.
-    private let userAgentQueue = DispatchQueue(label: Keys.queueUserAgentQueue.rawValue)
-
-    #if os(iOS)
-    private lazy var webView: WKWebView = {
-        let webView = WKWebView(frame: .zero)
-        webView.navigationDelegate = self
-        return webView
-    }()
-    #endif
-
     public static let shared = UserAgentManager()
 
-    // Private initializer to enforce singleton pattern.
+    private let userAgent: String
+
     private override init() {
+        self.userAgent = UserAgentManager.build()
         super.init()
-        // Load an empty HTML page to trigger the delegate method
-        self.loadWebView()
     }
 
-    private func loadWebView() {
-        // Without WebKit (tvOS) there is no web view to ask, so the user agent stays undefined.
-        #if os(iOS)
-        // Must be on the main thread
-        DispatchQueue.main.async { [weak self] in
-            // Use a simple, empty HTML string to load quickly
-            let htmlString = "<html><body></body></html>"
-            self?.webView.loadHTMLString(htmlString, baseURL: nil)
-        }
-        #endif
-    }
-    /// Public method to get the user agent.
-    /// It returns the cached value if available, otherwise a placeholder.
     public func getUserAgent() -> String {
-        return cachedUserAgent ?? Keys.undefined.rawValue
+        return userAgent
     }
-}
 
-#if os(iOS)
-extension UserAgentManager: WKNavigationDelegate {
-    /// Internal method to perform the asynchronous user agent retrieval.
-    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        webView.evaluateJavaScript("navigator.userAgent") { [weak self] (result, error) in
-            if let userAgent = result as? String {
-                self?.cachedUserAgent = userAgent
-            } else {
-                Log.e("Error retrieving user agent: \(error?.localizedDescription ?? "unknown error")")
-            }
+    static func build(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        var system = utsname()
+        uname(&system)
+        let device = UIDevice.current
+        let darwinRelease = cString(of: system.release)
+        let model = Global.modelIdentifier(environment: environment)
+        let buildId = buildIdentifier(hostBuild: sysctlString("kern.osversion"), environment: environment)
+
+        let missing = [("release", darwinRelease), ("model", model), ("build", buildId)]
+            .filter { $0.1.isEmpty }
+            .map { $0.0 }
+        if !missing.isEmpty {
+            Log.w("[UserAgent] could not read \(missing.joined(separator: ", ")); left empty")
+        }
+
+        return format(darwinRelease: darwinRelease,
+                      osName: device.systemName,
+                      osVersion: device.systemVersion,
+                      model: model,
+                      build: buildId)
+    }
+
+    static func format(darwinRelease: String, osName: String, osVersion: String,
+                       model: String, build: String) -> String {
+        return "Darwin/\(darwinRelease) (Darwin; \(osName) \(osVersion); \(model) Build/\(build))"
+    }
+
+    /// On the simulator `kern.osversion` is the host Mac's build; the simulated OS build is
+    /// only available from the environment.
+    static func buildIdentifier(hostBuild: String, environment: [String: String]) -> String {
+        return environment["SIMULATOR_RUNTIME_BUILD_VERSION"] ?? hostBuild
+    }
+
+    private static func sysctlString(_ name: String) -> String {
+        var size = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return "" }
+        return String(cString: buffer)
+    }
+
+    private static func cString<T>(of field: T) -> String {
+        return withUnsafeBytes(of: field) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
     }
 }
-#endif
