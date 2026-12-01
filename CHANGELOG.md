@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.26.2] - 2026-12-01
+
+### Fixed
+- Network requests that fail without a response (for example a timeout or no connection) now carry the configured `environment`.
+
 ## [2.26.1] - 2026-12-01
 
 ### Changed
