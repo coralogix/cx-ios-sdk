@@ -25,11 +25,14 @@ struct DeviceContext {
         self.networkConnectionSubtype = otel.getAttribute(forKey: SemanticAttributes.networkConnectionSubtype.rawValue) as? String ?? ""
         self.deviceModel = Global.getDeviceModel()
         self.operatingSystem = Global.getOs()
+        let runningOsVersion = Global.osVersionInfo()
         // A recovered crash reports the OS version it crashed under.
-        self.osVersion = otel.getAttribute(forKey: Keys.crashedOsVersion.rawValue) as? String ?? Global.osVersionInfo()
+        self.osVersion = otel.getAttribute(forKey: Keys.crashedOsVersion.rawValue) as? String ?? runningOsVersion
         self.emulator = Global.isEmulator()
         self.deviceName = Global.getDeviceName()
-        self.userAgent = UserAgentManager.shared.getUserAgent()
+        // The user agent describes the running OS. A crash recorded before an OS update leaves it
+        // empty rather than contradict `os_version`; the crashed OS's build was never stored.
+        self.userAgent = osVersion == runningOsVersion ? UserAgentManager.shared.getUserAgent() : ""
     }
     
     func getDictionary() -> [String: Any] {

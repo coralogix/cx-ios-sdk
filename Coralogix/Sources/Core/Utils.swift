@@ -56,17 +56,22 @@ enum Global: String {
         return UIDevice.current.model
     }
     
-    static var identifier: String = {
-        var systemInfo = utsname()
-        uname(&systemInfo)
-        let mirror = Mirror(reflecting: systemInfo.machine)
-        
-        let identifier = mirror.children.reduce("") { identifier, element in
-            guard let value = element.value as? Int8, value != 0 else { return identifier }
-            return identifier + String(UnicodeScalar(UInt8(value)))
+    /// The hardware model identifier, such as `iPhone17,1`. On the simulator `uname` reports the
+    /// host architecture (`arm64`); the simulated device's identifier is only in the environment.
+    static func modelIdentifier(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        var sysinfo = utsname()
+        uname(&sysinfo)
+        let machine = withUnsafeBytes(of: sysinfo.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
-        return identifier
-    }()
+        return modelIdentifier(machine: machine, environment: environment)
+    }
+
+    static func modelIdentifier(machine: String, environment: [String: String]) -> String {
+        return environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine
+    }
+
+    static var identifier: String = modelIdentifier()
     
     static func durationToMilliseconds(duration: [UInt64]) -> UInt64 {
         guard duration.count == 2 else { return 0 }

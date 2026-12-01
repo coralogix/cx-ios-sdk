@@ -258,7 +258,6 @@ public enum Keys: String {
     case queueErrorOnlyDrainQueue = "com.coralogix.errorOnlyDrainQueue"
     case queueANRDetectorQueue = "com.coralogix.anrDetectorQueue"
     case queueSlowFrozenReporterQueue = "com.coralogix.vitals.slowfrozen.reporter"
-    case queueUserAgentQueue = "com.coralogix.userAgentQueue"
     case undefined = ""
     case cxforward
     case enable

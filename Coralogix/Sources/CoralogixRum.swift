@@ -169,7 +169,6 @@ public class CoralogixRum {
             Log.e("SessionManager is nil.")
             return
         }
-        _ = UserAgentManager.shared.getUserAgent()
         Log.isDebug = options.debug
 
         self.setupCoreModules()

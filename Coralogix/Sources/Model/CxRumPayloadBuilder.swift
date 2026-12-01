@@ -141,14 +141,12 @@ struct CxRumPayloadBuilder {
         result[Keys.platform.rawValue] = Self.platform(for: os)
     }
 
-    // tvOS has no WebKit and no battery, so these would only ever carry placeholders
-    // ("undefined", "-1.0") that read as real values; the `tv` schema says to omit them.
     private func addDeviceContext(to result: inout [String: Any]) {
-        var deviceContext = rum.deviceContext.getDictionary()
-        if isTv { deviceContext[Keys.userAgent.rawValue] = nil }
-        result[Keys.deviceContext.rawValue] = deviceContext
+        result[Keys.deviceContext.rawValue] = rum.deviceContext.getDictionary()
     }
 
+    // tvOS has no battery, so it would only ever carry a placeholder ("-1.0") that reads as
+    // a real value; the `tv` schema says to omit it.
     private func addDeviceState(to result: inout [String: Any]) {
         var deviceState = rum.deviceState.getDictionary()
         if isTv { deviceState[Keys.battery.rawValue] = nil }
