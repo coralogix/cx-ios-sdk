@@ -95,25 +95,22 @@ public enum Global: String {
         return UIDevice.current.model
     }
     
-    public static func modelIdentifier() -> String {
+    /// The hardware model identifier, such as `iPhone17,1`. On the simulator `uname` reports the
+    /// host architecture (`arm64`); the simulated device's identifier is only in the environment.
+    public static func modelIdentifier(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
         var sysinfo = utsname()
-        uname(&sysinfo) // Loads the underlying hardware info into sysinfo
-        let data = Data(bytes: &sysinfo.machine, count: Int(_SYS_NAMELEN))
-        let identifier = String(bytes: data, encoding: .ascii)?.trimmingCharacters(in: .controlCharacters) ?? "unknown"
-        return identifier
-    }
-    
-    public static var identifier: String = {
-        var systemInfo = utsname()
-        uname(&systemInfo)
-        let mirror = Mirror(reflecting: systemInfo.machine)
-        
-        let identifier = mirror.children.reduce("") { identifier, element in
-            guard let value = element.value as? Int8, value != 0 else { return identifier }
-            return identifier + String(UnicodeScalar(UInt8(value)))
+        uname(&sysinfo)
+        let machine = withUnsafeBytes(of: sysinfo.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
-        return identifier
-    }()
+        return modelIdentifier(machine: machine, environment: environment)
+    }
+
+    static func modelIdentifier(machine: String, environment: [String: String]) -> String {
+        return environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine
+    }
+
+    public static var identifier: String = modelIdentifier()
     
     public static func ciImageToData(_ ciImage: CIImage, format: ImageFormat = .png, context: CIContext = CIContext()) -> Data? {
         guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {

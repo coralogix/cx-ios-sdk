@@ -21,16 +21,6 @@ final class UserAgentManagerTests: XCTestCase {
         XCTAssertEqual(ua, "Darwin/24.5.0 (Darwin; iOS 18.5; iPhone17,1 Build/)")
     }
 
-    func test_modelIdentifier_onSimulator_usesSimulatedDevice() {
-        let model = UserAgentManager.modelIdentifier(machine: "arm64",
-                                                     environment: ["SIMULATOR_MODEL_IDENTIFIER": "iPhone17,1"])
-        XCTAssertEqual(model, "iPhone17,1")
-    }
-
-    func test_modelIdentifier_onDevice_usesMachine() {
-        XCTAssertEqual(UserAgentManager.modelIdentifier(machine: "iPhone17,1", environment: [:]), "iPhone17,1")
-    }
-
     func test_buildIdentifier_onSimulator_usesSimulatedRuntimeBuild() {
         let build = UserAgentManager.buildIdentifier(hostBuild: "25G342",
                                                      environment: ["SIMULATOR_RUNTIME_BUILD_VERSION": "23F77"])

@@ -31,7 +31,7 @@ public class UserAgentManager: NSObject {
         uname(&system)
         let device = UIDevice.current
         let darwinRelease = cString(of: system.release)
-        let model = modelIdentifier(machine: cString(of: system.machine), environment: environment)
+        let model = Global.modelIdentifier(environment: environment)
         let buildId = buildIdentifier(hostBuild: sysctlString("kern.osversion"), environment: environment)
 
         let missing = [("release", darwinRelease), ("model", model), ("build", buildId)]
@@ -51,12 +51,6 @@ public class UserAgentManager: NSObject {
     static func format(darwinRelease: String, osName: String, osVersion: String,
                        model: String, build: String) -> String {
         return "Darwin/\(darwinRelease) (Darwin; \(osName) \(osVersion); \(model) Build/\(build))"
-    }
-
-    /// On the simulator `machine` is the host architecture (`arm64`); the simulated device's
-    /// identifier is only available from the environment.
-    static func modelIdentifier(machine: String, environment: [String: String]) -> String {
-        return environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine
     }
 
     /// On the simulator `kern.osversion` is the host Mac's build; the simulated OS build is
