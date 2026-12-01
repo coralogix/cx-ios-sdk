@@ -8,14 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
-## [2.26.0] - 2026-11-30
-
-### Added
-- `shouldInstrumentNetworkRequest` option: return `false` for a `URLSession` request to leave it uninstrumented, such as the internal request a custom `URLProtocol` makes.
+## [2.26.1] - 2026-12-01
 
 ### Changed
 - `user_agent` is now built from system information, in the form `Darwin/24.5.0 (Darwin; iOS 18.5; iPhone17,1 Build/22F76)`, and is present from the first event.
 - tvOS events now include `user_agent` too.
+
+## [2.26.0] - 2026-11-30
+
+### Added
+- `shouldInstrumentNetworkRequest` option: return `false` for a `URLSession` request to leave it uninstrumented, such as the internal request a custom `URLProtocol` makes.
 
 ## [2.25.2] - 2026-11-30
 
