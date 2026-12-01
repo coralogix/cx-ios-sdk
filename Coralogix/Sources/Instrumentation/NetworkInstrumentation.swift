@@ -201,12 +201,16 @@ extension CoralogixRum {
         // Freeze the user at request-start: the live one, since setUserContext does not update
         // currentNetworkOptions, and the one that sent the request, even if it changes before the response.
         // Without a live instance, keep the user from initialization. A cleared user stays cleared.
-        let userContext: UserContext?
+        // Environment is set here too, not when the response arrives: a request that fails without a
+        // response (timeout, offline, DNS) never reaches the response handler.
+        let options: CoralogixExporterOptions?
         if let instance = getCurrentInstance() {
-            userContext = instance.options?.userContext
+            options = instance.options
         } else {
-            userContext = getCurrentNetworkOptions()?.userContext
+            options = getCurrentNetworkOptions()
         }
+        let userContext = options?.userContext
+        spanBuilder.setAttribute(key: Keys.environment.rawValue, value: options?.environment ?? "")
         spanBuilder.setAttribute(key: Keys.userId.rawValue, value: userContext?.userId ?? "")
         spanBuilder.setAttribute(key: Keys.userName.rawValue, value: userContext?.userName ?? "")
         spanBuilder.setAttribute(key: Keys.userEmail.rawValue, value: userContext?.userEmail ?? "")
@@ -244,8 +248,6 @@ extension CoralogixRum {
             Log.w("[Coralogix] CoralogixExporterOptions unexpectedly nil during network response handling — skipping span enrichment")
             return
         }
-        
-        span.setAttribute(key: Keys.environment.rawValue, value: options.environment)
 
         // Network capture: allowlisted request/response headers when a rule matches (CX-33233)
         guard let configs = options.networkExtraConfig, !configs.isEmpty else { return }
