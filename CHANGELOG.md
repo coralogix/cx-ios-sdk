@@ -23,14 +23,16 @@ omitted; the focus here is user-facing behavior changes.
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
 - The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 
-## [2.26.0] - 2026-11-30
-
-### Added
-- `shouldInstrumentNetworkRequest` option: return `false` for a `URLSession` request to leave it uninstrumented, such as the internal request a custom `URLProtocol` makes.
+## [2.26.1] - 2026-12-01
 
 ### Changed
 - `user_agent` is now built from system information, in the form `Darwin/24.5.0 (Darwin; iOS 18.5; iPhone17,1 Build/22F76)`, and is present from the first event.
 - tvOS events now include `user_agent` too.
+
+## [2.26.0] - 2026-11-30
+
+### Added
+- `shouldInstrumentNetworkRequest` option: return `false` for a `URLSession` request to leave it uninstrumented, such as the internal request a custom `URLProtocol` makes.
 
 ## [2.25.2] - 2026-11-30
 
