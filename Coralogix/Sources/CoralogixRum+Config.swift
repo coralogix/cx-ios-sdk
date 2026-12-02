@@ -43,10 +43,20 @@ public struct CoralogixRumConfig {
         ignoreUrls = options.ignoreUrls
         ignoreErrors = options.ignoreErrors
         collectIPData = options.collectIPData
-        traceParentInHeader = options.traceParentInHeader
+        traceParentInHeader = options.traceParentInHeader?.mapValues(Self.detached)
         networkExtraConfig = options.networkExtraConfig
         urlMasking = options.urlMasking
         enableSwizzling = options.enableSwizzling
+    }
+
+    /// A copy that shares no mutable object with the live options (the app may have passed Foundation collections).
+    private static func detached(_ value: Any) -> Any {
+        switch value {
+        case let dictionary as [String: Any]: return dictionary.mapValues(detached)
+        case let array as [Any]: return array.map(detached)
+        case let object as NSCopying: return object.copy(with: nil)
+        default: return value
+        }
     }
 }
 

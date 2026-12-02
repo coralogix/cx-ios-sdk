@@ -262,6 +262,19 @@ final class PublicConfigTests: XCTestCase {
         XCTAssertEqual(again.urlMasking.params.count, 1)
     }
 
+    func testChangingANestedTraceParentValue_doesNotChangeTheLiveConfig() throws {
+        let liveUrls = NSMutableArray(array: ["https://traced.example.invalid"])
+        start(CoralogixExporterOptions(coralogixDomain: .US2, environment: "test", application: "Trace",
+                                       version: "1.0", publicKey: Self.fakeKey,
+                                       traceParentInHeader: ["enable": true,
+                                                             "options": ["allowedTracingUrls": liveUrls]]))
+        let options = try XCTUnwrap(CoralogixRum.getConfig()?.traceParentInHeader?["options"] as? [String: Any])
+
+        (options["allowedTracingUrls"] as? NSMutableArray)?.add("https://added.example.invalid")
+
+        XCTAssertEqual(liveUrls.count, 1, "the copy shared a nested value with the live options")
+    }
+
     // MARK: - Locking
 
     /// getConfig must never wait on init or shutdown, and init/shutdown must never wait on it.
