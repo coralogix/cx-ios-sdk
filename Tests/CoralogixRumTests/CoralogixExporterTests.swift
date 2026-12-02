@@ -6,7 +6,6 @@
 //
 
 import XCTest
-import CoralogixInternal
 @testable import Coralogix
 
 final class CoralogixExporterTests: XCTestCase {
@@ -32,6 +31,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [], //[".*errorcode=.*", "Im cusom Error"],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // RUM keeps itself alive until shutdown: start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -111,6 +111,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -145,6 +146,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -178,6 +180,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -211,6 +214,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -244,6 +248,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -278,6 +283,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: ["IgnoreThisError"],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -313,6 +319,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [#"\b\w*regex\w*\b"#],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -348,6 +355,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           ignoreErrors: [],
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         coralogixExporter = coralogixRum.coralogixExporter
         
@@ -386,6 +394,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           proxyUrl: proxyUrl,
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         
         // When
@@ -416,6 +425,7 @@ final class CoralogixExporterTests: XCTestCase {
                                           labels: ["item" : "banana", "itemPrice" : 1000],
                                           proxyUrl: nil,
                                           debug: true)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let coralogixRum = CoralogixRum(options: options!)
         // When
         let uploader = coralogixRum.coralogixExporter?.spanUploader as? SpanUploader
@@ -481,6 +491,7 @@ final class CoralogixExporterTests: XCTestCase {
             receivedSpans = spans
             expectation.fulfill()
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts, sdkFramework: .flutter(version: "1.0.0"))
         guard let exporter = rum.coralogixExporter else {
             XCTFail("Exporter should not be nil")
@@ -511,6 +522,7 @@ final class CoralogixExporterTests: XCTestCase {
                                             labels: ["item": "banana"],
                                             debug: true)
         // beforeSendCallBack is nil (default)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts, sdkFramework: .flutter(version: "1.0.0"))
         guard let exporter = rum.coralogixExporter else {
             XCTFail("Exporter should not be nil")
@@ -547,6 +559,7 @@ final class CoralogixExporterTests: XCTestCase {
             callbackInvoked = true
         }
         // Default sdkFramework is .swift (native)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else {
             XCTFail("Exporter should not be nil")
@@ -575,6 +588,7 @@ final class CoralogixExporterTests: XCTestCase {
                                             publicKey: "token",
                                             labels: [:],
                                             debug: false)
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
 
@@ -662,6 +676,7 @@ final class CoralogixExporterTests: XCTestCase {
             }
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -692,6 +707,7 @@ final class CoralogixExporterTests: XCTestCase {
             }
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -721,6 +737,7 @@ final class CoralogixExporterTests: XCTestCase {
                                             labels: [:],
                                             debug: true)
         opts.beforeSend = { _ in return nil }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -754,6 +771,7 @@ final class CoralogixExporterTests: XCTestCase {
             }
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -794,6 +812,7 @@ final class CoralogixExporterTests: XCTestCase {
             }
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -825,6 +844,7 @@ final class CoralogixExporterTests: XCTestCase {
             tampered[Keys.snapshotContext.rawValue] = [Keys.errorCount.rawValue: 999]
             return tampered
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -863,6 +883,7 @@ final class CoralogixExporterTests: XCTestCase {
             ]
             return tampered
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -901,6 +922,7 @@ final class CoralogixExporterTests: XCTestCase {
             }
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -947,6 +969,7 @@ final class CoralogixExporterTests: XCTestCase {
             }
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -983,6 +1006,7 @@ final class CoralogixExporterTests: XCTestCase {
             modified[Keys.severity.rawValue] = CoralogixLogSeverity.info.rawValue
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -1018,6 +1042,7 @@ final class CoralogixExporterTests: XCTestCase {
             // No severity key — fallback path should preserve original severity
             return modified
         }
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else { return XCTFail("Exporter nil") }
         exporter.getSessionManager().makeLive()
@@ -1057,6 +1082,7 @@ final class CoralogixExporterTests: XCTestCase {
         opts.beforeSend = beforeSend
         let sessionManager = SessionManager(snapshotStore: .relaunched(after: crashedSessionRecord, directory: snapshots))
         sessionManager.incrementErrorCounter()
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         return CoralogixRum(options: opts, sessionManager: sessionManager)
     }
 
@@ -1135,6 +1161,7 @@ final class CoralogixExporterTests: XCTestCase {
             },
             debug: true
         )
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else {
             return XCTFail("Exporter should not be nil")
@@ -1169,6 +1196,7 @@ final class CoralogixExporterTests: XCTestCase {
             tracesExporter: { _ in },
             debug: true
         )
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else {
             return XCTFail("Exporter should not be nil")
@@ -1223,6 +1251,7 @@ final class CoralogixExporterTests: XCTestCase {
             tracesExporter: nil,  // Not set
             debug: true
         )
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else {
             return XCTFail("Exporter should not be nil")
@@ -1289,6 +1318,7 @@ final class CoralogixExporterTests: XCTestCase {
             },
             debug: true
         )
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else {
             return XCTFail("Exporter should not be nil")
@@ -1329,6 +1359,7 @@ final class CoralogixExporterTests: XCTestCase {
             tracesExporter: nil,  // Explicitly nil
             debug: true
         )
+        CoralogixRum.isInitialized = false // start a fresh SDK over the one left live
         let rum = CoralogixRum(options: opts)
         guard let exporter = rum.coralogixExporter else {
             return XCTFail("Exporter should not be nil")

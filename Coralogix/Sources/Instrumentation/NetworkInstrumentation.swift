@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 extension CoralogixRum {
     private static let exporterQueue = DispatchQueue(label: Keys.queueExporter.rawValue)
@@ -35,7 +34,7 @@ extension CoralogixRum {
         return instance
     }
 
-    public func initializeNetworkInstrumentation() {
+    func initializeNetworkInstrumentation() {
         guard let options = self.options else {
             Log.e("[Coralogix] missing coralogix options")
             return
@@ -186,7 +185,9 @@ extension CoralogixRum {
     }
     
     internal static func shouldInstrument(_ request: URLRequest, options: CoralogixExporterOptions?) -> Bool {
-        options?.shouldInstrumentNetworkRequest?(request) ?? true
+        // Replay's own uploads are never instrumented, whatever the app's filter says.
+        if carriesInternalHeader([:], request: request) { return false }
+        return options?.shouldInstrumentNetworkRequest?(request) ?? true
     }
 
     private func spanCustomization(request: URLRequest, spanBuilder: SpanBuilder) {
@@ -316,9 +317,26 @@ extension CoralogixRum {
         return ("", "")
     }
 
+    private static let internalHeaderName = "x-coralogix-internal"
+
+    /// Hybrid `request_headers` arrive as a dictionary or as a JSON string; a string that does not parse has no headers.
+    private static func headerDictionary(_ raw: Any?) -> [String: Any] {
+        if let dictionary = raw as? [String: Any] { return dictionary }
+        guard let string = raw as? String, let data = string.data(using: .utf8) else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    /// True when the request is one of the SDK's own (`X-Coralogix-Internal: 1`, name matched case-insensitively).
+    internal static func carriesInternalHeader(_ headers: [String: Any], request: URLRequest? = nil) -> Bool {
+        if request?.value(forHTTPHeaderField: internalHeaderName) == "1" { return true }
+        return headers.contains { $0.key.lowercased() == internalHeaderName && "\($0.value)" == "1" }
+    }
+
     /// Implementation called by `CoralogixRum.setNetworkRequestContext(dictionary:)`.
     internal func reportHybridNetworkRequest(_ dictionary: [String: Any]) {
         guard validateHybridNetworkRequest(dictionary) else { return }
+        // Replay's own uploads are never reported as network calls.
+        if Self.carriesInternalHeader(Self.headerDictionary(dictionary[Keys.requestHeaders.rawValue])) { return }
 
         // The wrapper sent `00` for this request, so no event may exist for it, whatever the session
         // says now: that covers a session that rotated in mid-request, a request started before

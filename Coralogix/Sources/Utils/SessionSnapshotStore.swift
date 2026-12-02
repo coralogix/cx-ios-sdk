@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 /// One session as a crash in it must report it: its counters, the view it was on, and the app
 /// and OS it ran under. The context fields are optional so records written by earlier versions,
@@ -120,6 +119,13 @@ final class SessionSnapshotStore {
         lock.lock()
         defer { lock.unlock() }
         return slotLocked(for: sessionId).flatMap { self[keyPath: $0] }
+    }
+
+    /// The record an earlier launch left for `sessionId`, as read at init.
+    func earlierLaunchRecord(for sessionId: String) -> SessionSnapshotRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        return earlierRecords.values.first { $0.sessionId == sessionId }
     }
 
     /// Moves the error count recorded for `sessionId` by `delta`, never below zero, so a second

@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Package Manager and CocoaPods. The SDK provides mobile Telemetry instrumentation that captures:
+The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Package Manager. The SDK provides mobile Telemetry instrumentation that captures:
 
 1. HTTP requests, using URLSession instrumentation
 2. Unhandled exceptions (NSException, NSError, Error)
@@ -15,29 +15,18 @@ The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Pac
 
 ## Requirements
 
-Coralogix RUM agent for iOS supports iOS 13 and higher, and tvOS 14 and higher when installed with Swift Package Manager.
+Coralogix RUM agent for iOS supports iOS 13 and higher, and tvOS 14 and higher.
 
 ## Installation
 
-The integration requires minimal effort with a few lines of code. The SDK can
-be installed with Swift Package Manager or CocoaPods.
+The integration requires minimal effort with a few lines of code. The SDK is
+installed with Swift Package Manager.
 
 ### Swift Package Manager
 
 1. Open **File > Add Package Dependencies**.
 2. Search for `git@github.com:coralogix/cx-ios-sdk`.
 3. Select the **Up to Next Major Version** option.
-
-### CocoaPods
-
-Add the Coralogix pod to your `Podfile`:
-
-```ruby
-pod 'Coralogix'
-pod 'SessionReplay'  # Only if you use Session Replay
-```
-
-Then run `pod install` from your project root.
 
 ### Initialization
 
@@ -132,7 +121,7 @@ The fields accepted by `CoralogixExporterOptions`. Each one is described in deta
 | enableSwizzling | Bool | Method swizzling for `URLSession` instrumentation. Defaults to `true`. | No |
 | instrumentations | `[InstrumentationType: Bool]?` | Switches individual instrumentations off. All are active by default. Read once while the SDK initializes, so a later change takes effect only after `shutdown()` and a fresh `CoralogixRum(options:)`. | No |
 | mobileVitals | `[MobileVitalsType: Bool]?` | Switches individual mobile vitals detectors off. All are active by default. Read at initialization only, the same as `instrumentations`. | No |
-| shouldSendText | `((UIView, String) -> Bool)?` | Called before recording tapped text. Return `false` to redact it: the field is still sent, carrying `***` instead of the text. Taps on a deliberately masked view (`cxMask`, SwiftUI `.cxMask()`), inside a masked subtree, or on a field carrying sensitive traits are redacted without consulting this closure. Text masked only by the replay's pixel policy (`maskText`, `maskAllImages`) still reaches it, so use this closure for anything you need kept out of events. | No |
+| shouldSendText | `((UIView, String) -> Bool)?` | Called before recording tapped text. Return `false` to redact it: the field is still sent, carrying `***` instead of the text. Taps on a deliberately masked view (`cxMask`, SwiftUI `.cxMask()`), inside a masked subtree, or on a field carrying sensitive traits are redacted without consulting this closure. Use this closure for anything else you need kept out of events. | No |
 | resolveTargetName | `((UIView) -> String?)?` | Returns a human-readable name for a tapped view, used as `target_element`. Return `nil` to fall back to the class name. Runs on the main thread on every tap, so keep it fast. | No |
 
 > [!NOTE]
@@ -253,9 +242,7 @@ Number between 0 and 100 as a percentage of sessions that report the full event 
 
 A sampled-out session still starts. Network instrumentation stays installed so outgoing requests keep
 carrying `traceparent` and your backend traces stay correlated across the whole population; the events
-that would otherwise be reported are dropped before they leave the device. Session recording follows the
-same decision: a session that is not sampled in records no frames, and recording resumes with the next
-session that is sampled in. `excludeFromSampling` does not apply to session recording.
+that would otherwise be reported are dropped before they leave the device.
 ```swift
 let options = CoralogixExporterOptions(coralogixDomain: CORALOGIX-DOMAIN,
                                         environment: "ENVIRONMENT",
@@ -392,7 +379,7 @@ What to expect:
 - An error reported right before the session changes, for example just before `createNewSession()`,
   still counts for the session it was reported in.
 - While a session is held, `excludeFromSampling` sends nothing early. Use `instrumentationsToSend` for that.
-- Session recording does not record in a held session.
+- Coralogix session replay does not record in a held session.
 - `tracesExporter` receives a held session's spans only for events sent as they happen: from the error on,
   or listed in `instrumentationsToSend`.
 - With `traceParentInHeader` enabled, network requests from a held session are always traced, even if the
@@ -463,12 +450,7 @@ let options = CoralogixExporterOptions(coralogixDomain: CORALOGIX-DOMAIN,
 #### Masked interactions in `beforeSend` (`is_masked_element`)
 Every user-interaction event carries `interaction_context.is_masked_element` — the SDK's own observation that the interaction targeted **deliberately masked** content: a `cxMask` view, anything inside one, a SwiftUI `.cxMask()`, or a sensitive field. By default (matching the Browser SDK) only `target_element_inner_text` is redacted to `***` on a masked interaction; identity fields and coordinates are reported as-is. Anything stricter is yours to express here, where it stays auditable in your own code.
 
-Session replay's pixel policy (`maskText`, `maskAllImages`) deliberately does **not** set this flag — it decides which pixels a frame hides, not whether text may leave the device, and treating it as the latter marks nearly every text tap as masked. So a tap on a `maskText`-matched label draws no replay marker yet reports `is_masked_element: false` with its real text. This matches the Android and Flutter SDKs. Use [`shouldSendText`](#user-action-text-redaction-shouldsendtext) if you want the pixel policy to withhold interaction text as well — note it applies to native interactions only, clicks, scrolls and swipes alike, since hybrid text arrives pre-resolved in the bridge payload; redact those in `beforeSend` or have the wrapper send `is_masked`.
-
-> [!NOTE]
-> This applies from version 2.17.0. On earlier versions the pixel policy did set `is_masked_element` and redact the text for **UIKit** views, so a tap on a `maskText`-matched label reported `true` with `***`. Text inside SwiftUI content is masked by the OCR and Vision stages, which report no geometry, so it never set the flag on any version.
-
-The flag is always present. `false` also covers "could not resolve" — a hybrid payload with no coordinates (React Native scroll/swipe), or no view hierarchy to walk (off the main thread, or no active foreground scene) — so it under-reports rather than over-reports when the SDK has no answer. Resolving it does **not** require session replay to be running.
+The flag is always present. `false` also covers "could not resolve" — a hybrid payload with no coordinates (React Native scroll/swipe), or no view hierarchy to walk (off the main thread, or no active foreground scene) — so it under-reports rather than over-reports when the SDK has no answer.
 
 Drop masked interaction events entirely:
 ```swift
@@ -595,7 +577,7 @@ let options = CoralogixExporterOptions(coralogixDomain: CORALOGIX-DOMAIN,
 ### User Action Text Redaction (`shouldSendText`)
 Called before `target_element_inner_text` is recorded for a tapped view. Return `false` to redact text for sensitive views (e.g. fields showing account numbers or personal data) without disabling text capture globally.
 
-Redacted text is reported as `***` rather than omitted, so a redacted tap stays distinguishable from a tap on an element that had no text at all. Views that are already masked — a view inside a [masked subtree](SessionReplay/Sources/Docs/README.md#masking-a-specific-view-cxmask), a tap landing on a SwiftUI `.cxMask()` overlay, a password field, or a field with a sensitive `textContentType` — report `***` without consulting this closure, so their text is never passed to your code. Text masked only by session replay's pixel policy (`maskText`, `maskAllImages`) *is* passed to this closure, since that policy does not set `is_masked_element` — this closure is the lever for withholding it.
+Redacted text is reported as `***` rather than omitted, so a redacted tap stays distinguishable from a tap on an element that had no text at all. Views that are already masked — a view inside a masked subtree, a tap landing on a SwiftUI `.cxMask()` overlay, a password field, or a field with a sensitive `textContentType` — report `***` without consulting this closure, so their text is never passed to your code.
 
 Interactions reported through the hybrid bridge (`setUserInteraction` — React Native, Flutter) are redacted on the same terms as native ones: the payload's coordinates are tested against the same mask geometry, and a masked tap's inner text is replaced with `***`.
 
@@ -637,9 +619,6 @@ let options = CoralogixExporterOptions(coralogixDomain: CORALOGIX-DOMAIN,
 
 <!-- /split -->
 <!-- split title="Sessions and user context" path="features/sessions-and-user-context.md" -->
-### Session Recording
-See the [Session Recording Guide](SessionReplay/Sources/Docs/README.md) for installation steps and examples.
-
 ### Error Reporting
 Report handled errors, caught exceptions, or custom error messages manually — this is separate from the automatic crash / unhandled-exception capture. Each call produces an error event in RUM.
 ```swift
@@ -681,7 +660,7 @@ coralogixRum.setUserContext(
 Each call — including a clear — also promotes the next exported event to a snapshot event carrying the new identity, so session-level user information in Coralogix refreshes immediately instead of waiting for the next error, navigation, or one-minute snapshot.
 
 ### New Session on Logout
-Force-start a fresh RUM session on demand — typically on user logout — without a full `shutdown()` + `init()`. A new session ID is issued and the per-session state (views, error/click counters, snapshot throttle, Session Replay) resets, exactly like the automatic idle / max-age rotation.
+Force-start a fresh RUM session on demand — typically on user logout — without a full `shutdown()` + `init()`. A new session ID is issued and the per-session state (views, error/click counters, snapshot throttle) resets, exactly like the automatic idle / max-age rotation.
 ```swift
 // e.g. when the user logs out
 coralogixRum.createNewSession()
@@ -801,6 +780,17 @@ try performCheckout()
 
 Parity note: the Coralogix Browser SDK exposes the same `startTimeMeasure` / `endTimeMeasure` surface with matching semantics.
 
+### Masking a view
+Mark a view as masked and the text of any tap on it, or inside it, is reported as `***`.
+```swift
+// UIKit
+cardNumberLabel.cxMask = true
+
+// SwiftUI
+Text(cardNumber).cxMask()
+```
+Text masking is shared with Coralogix session replay: a view you mask here has its text hidden in the recording, and a view session replay masks has its tapped text redacted here.
+
 ### Utility Methods
 Read the current session at runtime, for example to attach it to a support ticket.
 `getSessionId` is a property, and it is `nil` until the SDK has started a session.
@@ -809,6 +799,14 @@ if let sessionId = coralogixRum.getSessionId {
     attachToSupportTicket(sessionId)
 }
 ```
+
+`CoralogixRum.getConfig()` returns a read-only copy of the configuration the running SDK uses, or `nil` before the SDK starts, after `shutdown()`, and when initialization did not complete. A second `CoralogixRum(options:)` that was ignored does not change it.
+```swift
+if let config = CoralogixRum.getConfig() {
+    print(config.application, config.version, config.sessionSampleRate)
+}
+```
+The copy has these fields, each with the value of the option of the same name: `application`, `version`, `environment`, `debug`, `sessionSampleRate`, `excludeFromSampling`, `alwaysTrackSessionsWithErrors`, `onlyWithErrorConfig`, `instrumentations`, `mobileVitals`, `ignoreUrls`, `ignoreErrors`, `collectIPData`, `traceParentInHeader`, `networkExtraConfig`, `urlMasking` and `enableSwizzling`. It never includes the public key, domain, proxy URL, user context, labels or any callback. Changing the copy does not change the SDK; call `getConfig()` again to see a later `setApplicationContext`.
 
 <!-- /split -->
 ## Example Apps
@@ -820,7 +818,7 @@ The repository includes two fully-featured demo apps under `Example/`:
 | `DemoAppSwift` | UIKit | Reference implementation — all instrumentation scenarios |
 | `DemoAppSwiftUI` | SwiftUI | SwiftUI port — same scenarios, native SwiftUI patterns |
 
-Both apps cover: Network instrumentation, Error instrumentation, SDK functions, Custom spans, User Actions (tap/scroll/swipe), Session Replay, Traces Exporter, Schema Validation, Mask UI, and Clock.
+Both apps cover: Network instrumentation, Error instrumentation, SDK functions, Custom spans, User Actions (tap/scroll/swipe), Traces Exporter, Schema Validation, Mask UI, and Clock.
 
 **To run locally:**
 1. Open `Example/DemoApp.xcworkspace` in Xcode.

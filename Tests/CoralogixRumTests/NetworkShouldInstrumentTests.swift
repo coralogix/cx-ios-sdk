@@ -1,5 +1,4 @@
 import XCTest
-import CoralogixInternal
 @testable import Coralogix
 
 final class NetworkShouldInstrumentTests: XCTestCase {
@@ -25,6 +24,14 @@ final class NetworkShouldInstrumentTests: XCTestCase {
     func testEveryRequestIsInstrumentedWithoutTheOption() {
         XCTAssertTrue(CoralogixRum.shouldInstrument(tagged, options: makeOptions()))
         XCTAssertTrue(CoralogixRum.shouldInstrument(tagged, options: nil))
+    }
+
+    func testReplayUploadIsNeverInstrumentedEvenWhenTheAppFilterAllowsIt() {
+        var upload = untagged
+        upload.setValue("1", forHTTPHeaderField: "x-coralogix-internal")
+
+        XCTAssertFalse(CoralogixRum.shouldInstrument(upload, options: makeOptions { _ in true }))
+        XCTAssertFalse(CoralogixRum.shouldInstrument(upload, options: nil))
     }
 
     func testRejectedRequestStartsNoSpanAndGetsNoTraceHeaders() {

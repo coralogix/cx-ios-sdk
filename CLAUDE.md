@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-Coralogix RUM SDK for iOS — an OpenTelemetry-based Real User Monitoring SDK that auto-instruments iOS apps (network, errors, user actions, crashes, ANR, mobile vitals, session replay). Distributed via SPM and CocoaPods. Min iOS 13.0, Swift 5.9.
+Coralogix RUM SDK for iOS — an OpenTelemetry-based Real User Monitoring SDK that auto-instruments iOS apps (network, errors, user actions, crashes, ANR, mobile vitals). Distributed via SPM only (from 3.0.0). Min iOS 13.0, Swift 5.9.
 
 ## Build & Test Commands
 
@@ -19,44 +19,36 @@ swift build
 swift test
 
 # Run tests via Xcode (matches CI)
-xcodebuild test -scheme Coralogix-Package -destination "platform=iOS Simulator,name=iPhone 16,OS=18.0"
+xcodebuild test -scheme Coralogix -destination "platform=iOS Simulator,name=iPhone 16,OS=18.0"
 
-# Lint CocoaPods specs (order matters)
-pod lib lint CoralogixInternal.podspec
-pod lib lint SessionReplay.podspec --include-podspecs=CoralogixInternal.podspec
-pod lib lint Coralogix.podspec --include-podspecs=CoralogixInternal.podspec
 
 # Build xcframeworks for distribution
 ./build.sh
 ```
 
 Toolchains are pinned per workflow, not shared: tests and the demo-app build run
-on macOS 15 with Xcode 16.4, podspec lint included (GitHub retired the macOS 14 runners).
-Three SPM test targets: `CoralogixRumTests`, `CoralogixInternalTests`,
-`SessionReplayTests`.
+on macOS 15 with Xcode 16.4 (GitHub retired the macOS 14 runners).
+One SPM test target: `CoralogixRumTests`.
 
 `ci.yml` is the single entry point; the checks under it are reusable workflows
 and the shared steps are composite actions in `.github/actions/`. XCUITests are
-split into `component`, `smoke` and `soak` tiers and sharded across parallel
+split into `component` and `smoke` tiers and sharded across parallel
 jobs — **a new UI test must be added to `.github/ci/ui-suites.json` or CI fails
 the build for leaving it unrun.**
 
 `.claude/rules/TESTING_AND_CI.md` covers where a test belongs, how shards are
-packed, what the leak harness does, and which optimisations were measured and
+packed, and which optimisations were measured and
 rejected — read it before adding a test or touching a workflow.
 `.github/ci/README.md` is the same ground for human readers.
 
 ## Architecture
 
-### Three Targets
+### Targets
 
 | Target | Role |
 |--------|------|
 | `Coralogix/Sources/` | Main public SDK — all instrumentation, export, and public API |
-| `CoralogixInternal/Sources/` | Shared base library — `SdkManager` singleton, `Keys`, `Log`, utilities |
-| `SessionReplay/Sources/` | Optional screen recording module with privacy scanning pipeline |
-
-`CoralogixInternal` is a dependency of both `Coralogix` and `SessionReplay`. Both products register themselves with `SdkManager` on init so they can coordinate.
+| `Coralogix/Sources/Core/` | Shared base — `Keys`, `Log`, utilities (inside the `Coralogix` module) |
 
 ### Core Flow
 
@@ -74,7 +66,6 @@ rejected — read it before adding a test or touching a workflow.
 - **`NetworkManager`** — network reachability state (not HTTP requests)
 - **`MetricsManager`** — aggregates mobile vitals (FPS via `CADisplayLink`, CPU, memory)
 - **`CoralogixCustomGlobalSpanRegistry`** — global span context for custom spans (mirrors browser SDK's `window.__globalSpan__`)
-- **`SdkManager`** (singleton in `CoralogixInternal`) — registry shared by both products
 
 ### Instrumentation Pattern
 
@@ -82,7 +73,7 @@ Each instrumentation file is an `extension CoralogixRum` with a single `initiali
 
 ### Span Attribute Keys
 
-All span attribute key strings live in `CoralogixInternal/Sources/Keys.swift`. When adding new attributes, define the key there.
+All span attribute key strings live in `Coralogix/Sources/Core/Keys.swift`. When adding new attributes, define the key there.
 
 ### Context Model
 
@@ -102,13 +93,11 @@ The review rules in `AGENTS.md` apply **while writing code**, not only at PR tim
 
 - **The SDK also builds for tvOS 14+ (SPM).** Wrap iOS-only API (WebKit, MetricKit, CoreTelephony, `UINavigationItem.prompt`, touch-count and paging properties, …) in `#if os(iOS)`; the `tvOS Build` CI job compiles for device and simulator and fails the PR otherwise.
 
-- **All span attribute key strings belong in `CoralogixInternal/Sources/Keys.swift`.** No inline string literals for attribute keys anywhere else.
+- **All span attribute key strings belong in `Coralogix/Sources/Core/Keys.swift`.** No inline string literals for attribute keys anywhere else.
 
 - **Protect all shared mutable state with `NSLock` or a serial `DispatchQueue`.** Follow the existing pattern — don't introduce unguarded shared state.
 
-- **Any change to user-interaction capture, reporting, or redaction must also verify the hybrid path** (`CoralogixRum.setUserInteraction` → `UserActionsInstrumentation.reportHybridUserInteraction` / `validateHybridInteraction`). In hybrid mode the native swizzles feed session replay but emit no span — the span comes from the bridge payload and does not pass through `TapDataExtractor`. A change touching redaction or attribute reporting is not complete until the hybrid path is checked and covered by a test.
-
-- **A new masking source must state which of the two channels it feeds:** geometry to the capture pass (the UIKit walk and Dart-reported rects do — these suppress tap markers and set `is_masked_element`), or pixels only (OCR/Vision do — these can never suppress a marker or set the flag). Record the answer in the masking table in `SessionReplay/Sources/Docs/README.md`.
+- **Any change to user-interaction capture, reporting, or redaction must also verify the hybrid path** (`CoralogixRum.setUserInteraction` → `UserActionsInstrumentation.reportHybridUserInteraction` / `validateHybridInteraction`). In hybrid mode the native swizzles emit no span — the span comes from the bridge payload and does not pass through `TapDataExtractor`. A change touching redaction or attribute reporting is not complete until the hybrid path is checked and covered by a test.
 
 - **Write `CHANGELOG.md` and the READMEs for a customer, not for a reviewer.** These are the only
   two things on this branch a customer reads — the READMEs are mirrored to coralogix.com/docs.
@@ -145,7 +134,7 @@ Invoke via `Skill` tool (or the user's `/<name>` slash command). Use the right t
 | `/fix-issues` | Work through PR-review findings one at a time, stopping for approval between each |
 | `/commitAndNext` | Inside `/fix-issues`, commit the current fix and advance to the next finding |
 | `/verify` | Verify a change by actually running the demo app + observing behaviour. Use after a substantive change, before declaring "done" |
-| `/bump-version` | Bump SDK version using the project's existing script (keeps the three `.podspec` files and `Global.sdk` in sync — do NOT hand-edit) |
+| `/bump-version` | Bump SDK version using the project's existing script (updates `Global.sdk` — do NOT hand-edit) |
 | `/release-notes-sdk` | Summarise what changed between two version tags, formatted for a Slack post |
 | `/Clean-After-Merged` | After a branch is merged: switch to `master`, pull, delete the local branch |
 
@@ -187,9 +176,9 @@ Block if the changes don't match the ticket.
 ### 3. Test coverage
 
 Review what changed in this branch and verify:
-- New public functions / classes have corresponding unit tests in the appropriate test target (`CoralogixRumTests`, `CoralogixInternalTests`, `SessionReplayTests`)
+- New public functions / classes have corresponding unit tests in the appropriate test target (`CoralogixRumTests`)
 - New SDK behaviours have integration tests where appropriate
-- All affected suites pass: `xcodebuild test -scheme Coralogix-Package -destination "platform=iOS Simulator,name=iPhone 17"` (or the currently-installed simulator)
+- All affected suites pass: `xcodebuild test -scheme Coralogix -destination "platform=iOS Simulator,name=iPhone 17"` (or the currently-installed simulator)
 
 Block if meaningful new code has no test coverage.
 
@@ -197,12 +186,9 @@ Block if meaningful new code has no test coverage.
 
 ### 4. Version sync
 
-iOS distributes through CocoaPods AND has an in-source SDK-version constant — **four files must move together**:
-
-- `Coralogix.podspec`
-- `CoralogixInternal.podspec`
-- `SessionReplay.podspec`
-- `CoralogixInternal/Sources/Utils.swift` (`Global.sdk` enum case)
+iOS distributes through SPM (versioned by git tag) and has an in-source SDK-version constant —
+`Global.sdk` in `Coralogix/Sources/Core/Utils.swift` must match the newest `CHANGELOG.md` entry
+(`SpmOnlyDistributionTests` checks it).
 
 Classify the changes on this branch:
 
@@ -215,7 +201,7 @@ Use `/bump-version` — do **not** hand-edit. Block if:
 - The version was not incremented at all for a non-trivial change
 - A new feature was merged without at least a minor bump
 - A breaking change was merged without a major bump
-- The four files disagree on the version string
+- `Global.sdk` disagrees with the newest CHANGELOG entry
 
 ---
 
@@ -237,7 +223,7 @@ Block if `CHANGELOG.md` is missing the version entry or the entry doesn't reflec
 
 ### 6. README
 
-For `README.md` at the repo root, and `SessionReplay/Sources/Docs/README.md` — both are mirrored
+For `README.md` at the repo root — it is mirrored
 to coralogix.com/docs:
 
 - Customer-facing public API is documented; API that exists to wire our own modules or plugins
@@ -251,7 +237,7 @@ Block if the README doesn't reflect the current state of the SDK, or if it expla
 
 ## Distribution
 
-New versions ship through SPM only. CocoaPods trunk stops accepting new versions on 2026-12-02, so we no longer push there; the three podspecs are still linted on every PR to check the SDK can be consumed through CocoaPods, but that check does not gate the PR. Version numbers must be kept in sync across all three `.podspec` files and the `CoralogixRum` source constant (`Global.sdk` in `CoralogixInternal/Sources/Utils.swift`). `Package.swift` has no version string — SPM versioning is driven by git tags.
+SPM only from 3.0.0 — CocoaPods trunk is read-only, so there is no podspec. `Package.swift` has no version string — SPM versioning is driven by git tags; `Global.sdk` in `Coralogix/Sources/Core/Utils.swift` must name the release the tag will carry.
 
 ## Keeping the team rules in sync
 
