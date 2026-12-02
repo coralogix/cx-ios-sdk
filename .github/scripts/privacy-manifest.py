@@ -96,6 +96,7 @@ _TARGET = re.compile(r"\.(target|testTarget|binaryTarget|executableTarget|macro|
 _PATH = re.compile(r'\bpath\s*:\s*"([^"]+)"')
 _NAME = re.compile(r'\bname\s*:\s*"([^"]+)"')
 _RESOURCE_BUNDLES = re.compile(r"resource_bundles\s*=\s*\{(.*?)\}", re.S)
+_SOURCE_FILES = re.compile(r"""source_files\s*=\s*(\[[^\]]*\]|'[^']*'|"[^"]*")""")
 
 
 def _strip_comments(text):
@@ -237,9 +238,13 @@ def check(root):
 
         if MANIFEST not in block or "resources" not in block:
             errors.append(f"Package.swift: target at {module_dir} does not list {MANIFEST} in its resources")
+        # The manifest must ride in the pod that compiles the module, not just any pod.
+        owners = [spec for spec in podspecs.values()
+                  if any(re.search(r"""['"]""" + re.escape(module_dir) + "/", files.group(1))
+                         for files in _SOURCE_FILES.finditer(spec))]
         if not any(manifest_rel in bundles.group(1)
-                   for spec in podspecs.values() for bundles in _RESOURCE_BUNDLES.finditer(spec)):
-            errors.append(f"no podspec ships {manifest_rel} in a resource_bundles entry")
+                   for spec in owners for bundles in _RESOURCE_BUNDLES.finditer(spec)):
+            errors.append(f"no podspec that compiles {module_dir} ships {manifest_rel} in a resource_bundles entry")
     return errors, warnings
 
 
@@ -268,7 +273,8 @@ let package = Package(targets: [
 ])
 """
 
-_PODSPEC = "spec.resource_bundles = { 'LibPrivacy' => ['Lib/Sources/PrivacyInfo.xcprivacy'] }\n"
+_PODSPEC = ("spec.source_files = ['Lib/Sources/**/*.swift']\n"
+            "spec.resource_bundles = { 'LibPrivacy' => ['Lib/Sources/PrivacyInfo.xcprivacy'] }\n")
 
 
 def _manifest(categories):
@@ -282,7 +288,8 @@ def _manifest(categories):
     })
 
 
-def _fixture(directory, lib_source, manifest=None, bundled=True, podspec=_PODSPEC, plain_source="let x = 1\n"):
+def _fixture(directory, lib_source, manifest=None, bundled=True, podspec=_PODSPEC, plain_source="let x = 1\n",
+             other_podspec=None):
     import shutil
     shutil.rmtree(directory, ignore_errors=True)
     for sub in ("Lib/Sources", "Clean/Sources", "Sources/Plain", "Tests/LibTests"):
@@ -294,6 +301,9 @@ def _fixture(directory, lib_source, manifest=None, bundled=True, podspec=_PODSPE
         handle.write(_PACKAGE % resources)
     with open(os.path.join(directory, "Lib.podspec"), "w") as handle:
         handle.write(podspec)
+    if other_podspec is not None:
+        with open(os.path.join(directory, "Other.podspec"), "w") as handle:
+            handle.write(other_podspec)
     with open(os.path.join(directory, "Lib/Sources/Code.swift"), "w") as handle:
         handle.write(lib_source)
     with open(os.path.join(directory, "Clean/Sources/Code.swift"), "w") as handle:
@@ -373,12 +383,18 @@ def _check_repository_rules(directory):
     assert any("does not list PrivacyInfo.xcprivacy in its resources" in e for e in errors), errors
 
     errors, _ = _fixture(directory, uses_boot, _manifest(boot), podspec="spec.source_files = 'Lib/**'\n")
-    assert any("no podspec ships" in e for e in errors), errors
+    assert any("no podspec that compiles Lib/Sources ships" in e for e in errors), errors
 
     errors, _ = _fixture(directory, uses_boot, _manifest(boot),
                          podspec="spec.exclude_files = 'Lib/Sources/PrivacyInfo.xcprivacy'\n"
                                  "spec.resource_bundles = { 'X' => ['Other/*'] }\n")
-    assert any("no podspec ships" in e for e in errors), f"a path outside resource_bundles counted: {errors}"
+    assert any("no podspec that compiles Lib/Sources ships" in e for e in errors), f"a path outside resource_bundles counted: {errors}"
+
+    errors, _ = _fixture(directory, uses_boot, _manifest(boot), podspec="spec.source_files = 'Lib/Sources/**/*.swift'\n",
+                         other_podspec="spec.source_files = 'Clean/Sources/**/*.swift'\n"
+                                       "spec.resource_bundles = { 'X' => ['Lib/Sources/PrivacyInfo.xcprivacy'] }\n")
+    assert any("no podspec that compiles Lib/Sources ships" in e for e in errors), \
+        f"a manifest in another module's pod counted: {errors}"
 
     errors, _ = _fixture(directory, 'let u = URL(string: "https://x.io")!; let t = mach_absolute_time()\n')
     assert any("has no Lib/Sources/PrivacyInfo.xcprivacy" in e for e in errors), f"a URL hid a call: {errors}"
