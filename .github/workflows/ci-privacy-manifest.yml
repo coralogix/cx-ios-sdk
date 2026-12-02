@@ -1,0 +1,27 @@
+name: Privacy Manifest
+
+# Reusable. App Store Connect rejects an upload that calls a "required reason" API
+# no privacy manifest declares, and the SDK's manifest is the one that must declare
+# ours — so a module that starts calling one without declaring it breaks every
+# customer's next upload. Fails when that happens, or when a manifest stops being
+# shipped by SPM or the podspecs. Pure source scan: no Xcode, no macOS runner.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-manifest:
+    name: privacy manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Runs a script the pull request itself can change: leave no usable
+          # GITHUB_TOKEN in .git/config for it to read.
+          persist-credentials: false
+      - run: python3 .github/scripts/privacy-manifest.py selftest
+      - run: python3 .github/scripts/privacy-manifest.py lint

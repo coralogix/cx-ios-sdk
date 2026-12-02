@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.26.3] - 2026-12-02
+
+### Fixed
+- The SDK now ships privacy manifests (`PrivacyInfo.xcprivacy`) that declare the required-reason APIs it calls, so your app's own manifest no longer needs to declare those APIs for the SDK.
+
 ## [2.26.2] - 2026-12-01
 
 ### Fixed
