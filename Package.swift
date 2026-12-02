@@ -40,14 +40,16 @@ let package = Package(
                 .target(name: "CoralogixBootstrap"),
                 .product(name: "CrashReporter", package: "plcrashreporter")
             ],
-            path: "Coralogix/Sources/"
+            path: "Coralogix/Sources/",
+            resources: [.copy("PrivacyInfo.xcprivacy")]
         ),
         .target(
             name: "SessionReplay",
             dependencies: [
                 .target(name: "CoralogixInternal")
             ],
-            path: "SessionReplay/Sources/"
+            path: "SessionReplay/Sources/",
+            resources: [.copy("PrivacyInfo.xcprivacy")]
         ),
         .testTarget(
             name: "CoralogixRumTests",

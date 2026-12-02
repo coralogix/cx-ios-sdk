@@ -1,7 +1,7 @@
 Pod::Spec.new do |spec|
 
   spec.name         = "Coralogix"
-  spec.version      = "2.26.2"
+  spec.version      = "2.26.3"
   spec.summary      = "Coralogix OpenTelemetry pod for iOS."
 
   spec.description  = <<-DESC
@@ -28,12 +28,13 @@ Pod::Spec.new do |spec|
                         'CoralogixBootstrap/Sources/**/*.{h,m,mm}']
   spec.public_header_files = 'CoralogixBootstrap/Sources/include/*.h'
   spec.exclude_files = 'Coralogix/Sources/Exclude'
+  spec.resource_bundles = { 'CoralogixPrivacy' => ['Coralogix/Sources/PrivacyInfo.xcprivacy'] }
 
   spec.static_framework = true
   # The C++ terminate handler (CoralogixBootstrap) needs libc++; not left to PLCrashReporter's pod.
   spec.libraries = 'c++'
   spec.dependency 'PLCrashReporter', '~> 1.12'
-  spec.dependency 'CoralogixInternal', '2.26.2'
+  spec.dependency 'CoralogixInternal', '2.26.3'
 
   spec.test_spec 'Tests' do |test|
     test.source_files = 'Tests/CoralogixRumTests/**/*.swift'

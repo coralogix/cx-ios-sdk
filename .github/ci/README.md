@@ -12,6 +12,8 @@ ci.yml ─┬─ ci-component-unit.yml   SPM unit tests
         │                          does not gate ci-passed)
         ├─ ci-tvos-build.yml       tvOS: library build (device + simulator) and
         │                          DemoAppTvOS smoke against the schema-validator
+        ├─ ci-privacy-manifest.yml each module's PrivacyInfo.xcprivacy declares
+        │                          the required-reason APIs its sources call
         └─ ci-passed               the required status check
 ```
 
