@@ -27,9 +27,10 @@
 //    final class RumBus                                  — one per process, outlives init/shutdown/re-init
 //    static func CoralogixRum.subscribe(_ handler: @escaping @Sendable (RumToReplay) -> Void) -> RumBusSubscription
 //    static func CoralogixRum.publish(_ message: ReplayToRum)   — enqueues and returns
-//  Removed: `viewChanged`, `currentState.currentScreen`, `recordingStopped`, the public static
-//  `CoralogixRum.getConfig()`, and `public` on `CoralogixExporterOptions.coralogixDomain`, `.publicKey`
-//  and `.application` (internal again). No screen or view travels on the bus.
+//  Removed: `viewChanged`, `currentState.currentScreen`, `recordingStopped`, and `public` on
+//  `CoralogixExporterOptions.coralogixDomain`, `.publicKey` and `.application` (internal again). No screen
+//  or view travels on the bus, and none of these upload values is readable through the public
+//  `CoralogixRum.getConfig()` (see PublicConfigTests).
 //
 //  Internal (not SPI, not public):
 //    RumBus.rumPublish(_:), RumBus.setRumHandler(_:), RumBus.drain()

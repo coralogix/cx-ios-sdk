@@ -15,9 +15,12 @@ omitted; the focus here is user-facing behavior changes.
 - The session replay and internal package products are gone; depend on and import only `Coralogix`.
 - The SDK is distributed through Swift Package Manager only; the CocoaPods pod gets no new releases.
 - Error, crash and ANR events no longer attach a screenshot, and taps no longer create screenshot events.
-- The getters that read back the SDK's configuration and session state are removed; keep your own copy of the options you pass at init. The session id getter stays.
+- The getters that read back the SDK's configuration and session state are removed; read the configuration with `CoralogixRum.getConfig()` instead. The session id getter stays.
 - The session-changed callback is removed.
 - SDK internals that were public by accident are no longer public; view masking stays public.
+
+### Added
+- `CoralogixRum.getConfig()` returns a read-only copy of the running SDK's configuration as a `CoralogixRumConfig`, or `nil` when the SDK is not running. It never includes the public key, domain, proxy URL, user context, labels or callbacks.
 
 ### Changed
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.

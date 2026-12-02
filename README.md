@@ -800,6 +800,14 @@ if let sessionId = coralogixRum.getSessionId {
 }
 ```
 
+`CoralogixRum.getConfig()` returns a read-only copy of the configuration the running SDK uses, or `nil` before the SDK starts, after `shutdown()`, and when initialization did not complete. A second `CoralogixRum(options:)` that was ignored does not change it.
+```swift
+if let config = CoralogixRum.getConfig() {
+    print(config.application, config.version, config.sessionSampleRate)
+}
+```
+The copy has these fields, each with the value of the option of the same name: `application`, `version`, `environment`, `debug`, `sessionSampleRate`, `excludeFromSampling`, `alwaysTrackSessionsWithErrors`, `onlyWithErrorConfig`, `instrumentations`, `mobileVitals`, `ignoreUrls`, `ignoreErrors`, `collectIPData`, `traceParentInHeader`, `networkExtraConfig`, `urlMasking` and `enableSwizzling`. It never includes the public key, domain, proxy URL, user context, labels or any callback. Changing the copy does not change the SDK; call `getConfig()` again to see a later `setApplicationContext`.
+
 <!-- /split -->
 ## Example Apps
 

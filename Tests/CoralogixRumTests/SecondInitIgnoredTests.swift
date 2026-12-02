@@ -445,8 +445,8 @@ final class SecondInitIgnoredTests: XCTestCase {
         (CRXCrashContext.sections[Keys.crashContextSession.rawValue] as? [String: Any])?[Keys.sessionId.rawValue] as? String
     }
 
-    /// The options the live SDK runs with, nil while RUM is down. The public getter is gone; replay gets
-    /// these values on the bus instead.
+    /// The options the live SDK runs with, nil while RUM is down. The public `getConfig()` leaves out the
+    /// upload values this reads; replay gets them on the bus instead.
     static func liveConfig() -> CoralogixExporterOptions? {
         CoralogixRum.liveInstanceLock.lock()
         let live = CoralogixRum.isInitialized ? CoralogixRum.liveInstance : nil
