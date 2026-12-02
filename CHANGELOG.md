@@ -26,6 +26,11 @@ omitted; the focus here is user-facing behavior changes.
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
 - The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 
+## [2.26.3] - 2026-12-02
+
+### Fixed
+- The SDK now ships privacy manifests (`PrivacyInfo.xcprivacy`) that declare the required-reason APIs it calls, so your app's own manifest no longer needs to declare those APIs for the SDK.
+
 ## [2.26.2] - 2026-12-01
 
 ### Fixed

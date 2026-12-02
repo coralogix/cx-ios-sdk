@@ -33,7 +33,8 @@ let package = Package(
                 .target(name: "CoralogixBootstrap"),
                 .product(name: "CrashReporter", package: "plcrashreporter")
             ],
-            path: "Coralogix/Sources/"
+            path: "Coralogix/Sources/",
+            resources: [.copy("PrivacyInfo.xcprivacy")]
         ),
         .testTarget(
             name: "CoralogixRumTests",
