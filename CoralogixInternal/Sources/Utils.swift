@@ -16,7 +16,7 @@ public enum ImageFormat {
 }
 
 public enum Global: String {
-    case sdk = "2.26.4"
+    case sdk = "2.26.5"
     case swiftVersion = "5.9"
     case coralogixPath = "/browser/v1beta/logs"
     case sessionReplayPath = "/browser/alpha/sessionrecording"
@@ -87,8 +87,25 @@ public enum Global: String {
         return cgImage
     }
     
+    /// The running OS version as `major.minor[.patch]`, e.g. `17.4` or `17.4.1` — the shape of
+    /// `UIDevice.systemVersion`. Read from `ProcessInfo`, so it is safe off the main thread.
     public static func osVersionInfo() -> String {
-        return ProcessInfo.processInfo.operatingSystemVersionString
+        return formatOsVersion(ProcessInfo.processInfo.operatingSystemVersion)
+    }
+
+    static func formatOsVersion(_ version: OperatingSystemVersion) -> String {
+        let majorMinor = "\(version.majorVersion).\(version.minorVersion)"
+        return version.patchVersion == 0 ? majorMinor : "\(majorMinor).\(version.patchVersion)"
+    }
+
+    /// Reduces an OS version recorded by an earlier SDK release in the human-readable form
+    /// `Version 17.4.1 (Build 21E236)` to `17.4.1`. A value already in that shape is returned as is,
+    /// and one with no version number in it is returned unchanged.
+    public static func normalizedOsVersion(_ recorded: String) -> String {
+        guard let range = recorded.range(of: #"\d+(\.\d+)+"#, options: .regularExpression) else {
+            return recorded
+        }
+        return String(recorded[range])
     }
     
     public static func getDeviceModel() -> String {

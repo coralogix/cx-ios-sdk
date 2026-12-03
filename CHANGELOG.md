@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.26.5] - 2026-12-09
+
+### Changed
+- `osVersion` is now the version number alone, such as `17.4.1`, rather than `Version 17.4.1 (Build 21E236)`.
+
 ## [2.26.4] - 2026-12-07
 
 ### Fixed

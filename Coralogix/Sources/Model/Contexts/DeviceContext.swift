@@ -27,8 +27,11 @@ struct DeviceContext {
         self.deviceModel = Global.getDeviceModel()
         self.operatingSystem = Global.getOs()
         let runningOsVersion = Global.osVersionInfo()
-        // A recovered crash reports the OS version it crashed under.
-        self.osVersion = otel.getAttribute(forKey: Keys.crashedOsVersion.rawValue) as? String ?? runningOsVersion
+        // A recovered crash reports the OS version it crashed under. A crash recorded by an earlier
+        // SDK release stored the human-readable form; normalize it to the shape sent today.
+        let crashedOsVersion = (otel.getAttribute(forKey: Keys.crashedOsVersion.rawValue) as? String)
+            .map(Global.normalizedOsVersion)
+        self.osVersion = crashedOsVersion ?? runningOsVersion
         self.emulator = Global.isEmulator()
         self.deviceName = Global.getDeviceName()
         // The user agent describes the running OS. A crash recorded before an OS update leaves it

@@ -65,6 +65,18 @@ final class DeviceContextTests: XCTestCase {
         XCTAssertEqual(DeviceContext(otel: span).userAgent, UserAgentManager.shared.getUserAgent())
     }
 
+    func test_recoveredCrash_recordedByAnEarlierSdkInTheReadableForm_reportsTheNumericVersion() {
+        let span = MockSpanData(attributes: [Keys.crashedOsVersion.rawValue: AttributeValue("Version 17.0 (Build 21A329)")])
+        let dictionary = DeviceContext(otel: span).getDictionary()
+        XCTAssertEqual(dictionary[Keys.osVersion.rawValue] as? String, "17.0")
+    }
+
+    func test_recoveredCrash_recordedByAnEarlierSdkUnderTheRunningOs_keepsUserAgent() {
+        let legacy = "Version \(Global.osVersionInfo()) (Build 21E236)"
+        let span = MockSpanData(attributes: [Keys.crashedOsVersion.rawValue: AttributeValue(legacy)])
+        XCTAssertEqual(DeviceContext(otel: span).userAgent, UserAgentManager.shared.getUserAgent())
+    }
+
     func test_recoveredCrash_underAnEarlierOsVersion_leavesUserAgentEmpty() {
         let span = MockSpanData(attributes: [Keys.crashedOsVersion.rawValue: AttributeValue("17.0")])
         let dictionary = DeviceContext(otel: span).getDictionary()

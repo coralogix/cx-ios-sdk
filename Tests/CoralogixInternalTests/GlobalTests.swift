@@ -17,6 +17,35 @@ final class GlobalTests: XCTestCase {
         super.tearDown()
     }
     
+    func testOsVersionInfoIsNumericDottedVersionOfTheRunningOs() {
+        let running = ProcessInfo.processInfo.operatingSystemVersion
+        let reported = Global.osVersionInfo()
+
+        XCTAssertNotNil(reported.range(of: #"^\d+\.\d+(\.\d+)?$"#, options: .regularExpression),
+                        "expected major.minor[.patch], got \(reported)")
+        XCTAssertTrue(reported.hasPrefix("\(running.majorVersion).\(running.minorVersion)"))
+    }
+
+    func testFormatOsVersionOmitsAZeroPatchLikeSystemVersion() {
+        XCTAssertEqual(Global.formatOsVersion(OperatingSystemVersion(majorVersion: 17, minorVersion: 4, patchVersion: 0)), "17.4")
+        XCTAssertEqual(Global.formatOsVersion(OperatingSystemVersion(majorVersion: 17, minorVersion: 4, patchVersion: 1)), "17.4.1")
+        XCTAssertEqual(Global.formatOsVersion(OperatingSystemVersion(majorVersion: 18, minorVersion: 0, patchVersion: 0)), "18.0")
+    }
+
+    func testNormalizedOsVersionExtractsTheNumberFromTheHumanReadableForm() {
+        XCTAssertEqual(Global.normalizedOsVersion("Version 17.4.1 (Build 21E236)"), "17.4.1")
+        XCTAssertEqual(Global.normalizedOsVersion("Version 18.0 (Build 22A3354)"), "18.0")
+    }
+
+    func testNormalizedOsVersionKeepsAnAlreadyNumericVersion() {
+        XCTAssertEqual(Global.normalizedOsVersion("17.4.1"), "17.4.1")
+        XCTAssertEqual(Global.normalizedOsVersion("17.0"), "17.0")
+    }
+
+    func testNormalizedOsVersionReturnsAValueWithNoVersionUnchanged() {
+        XCTAssertEqual(Global.normalizedOsVersion("unknown"), "unknown")
+    }
+
     func testContainsMonitoredPathReturnsTrueWhenPathIsPresent() {
         let urlString = "http://127.0.0.1:8888?cxforward=https://ingress.staging.rum-ingress-coralogix.com/browser/v1beta/logs"
         XCTAssertTrue(Global.containsMonitoredPath(urlString))
