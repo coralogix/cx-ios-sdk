@@ -241,12 +241,19 @@ final class CrashDeliveryScheduler {
         defer { inFlight.leave() }
 
         guard let answer = answer else {
-            if sender?.isAwaitingHybridBeforeSend(crashId: item.crashId) == true {
-                Log.e("[CrashDelivery] crash \(item.crashId) did not come back from the hybrid beforeSend within \(Int(Self.answerTimeout)) s — kept for a later launch")
-            } else {
+            guard sender?.isAwaitingHybridBeforeSend(crashId: item.crashId) == true else {
                 Log.w("[CrashDelivery] no answer for crash \(item.crashId) within \(Int(Self.answerTimeout)) s — kept for a later launch")
+                end(pass)
+                return
             }
-            end(pass)
+            // A wrapper whose beforeSend drops an event by leaving it out sends no mark, so this
+            // crash may never come back, and every launch would hand it over first again. Counted
+            // as a failed upload, it is purged after `maxFailedUploads` launches instead of
+            // holding up the crashes behind it until `maxAge`.
+            Log.e("[CrashDelivery] crash \(item.crashId) did not come back from the hybrid beforeSend within \(Int(Self.answerTimeout)) s — counted as a failed upload, next crash")
+            store.countFailedUpload(of: item.crashId)
+            pass.index += 1
+            run(pass)
             return
         }
         let answeredAt = clock.now()

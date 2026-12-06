@@ -57,7 +57,10 @@ private final class ScriptedSender: StoredCrashSending {
         completion?(.init(outcome: .notAttempted))
     }
 
-    func isAwaitingHybridBeforeSend(crashId: String) -> Bool { false }
+    /// The crashes this sender handed to a hybrid `beforeSend` that has not handed them back.
+    var awaitingHybrid: Set<String> = []
+
+    func isAwaitingHybridBeforeSend(crashId: String) -> Bool { awaitingHybrid.contains(crashId) }
 
     func times(of crashId: String) -> [TimeInterval] {
         sends.filter { $0.crashId == crashId }.map(\.at)
@@ -256,6 +259,50 @@ final class CrashDeliverySchedulerTests: XCTestCase {
         XCTAssertEqual(sender.sends.map(\.crashId), ["A"])
         XCTAssertTrue(isStored("A"))
         XCTAssertTrue(isStored("B"))
+        XCTAssertEqual(store.record(for: "A")?.failedUploads, 0, "no answer from the network is not a failed upload")
+    }
+
+    /// A hybrid `beforeSend` that drops a crash by leaving it out never hands it back. That crash is
+    /// counted as a failed upload and the pass goes on, so it cannot hold up the crashes behind it.
+    func test_noAnswerIn130Seconds_forAHybridHandOver_countsAFailedUpload_andSendsTheNextCrash() throws {
+        let items = try storeCrashes(["A", "B"])
+        sender.awaitingHybrid = ["A"]
+        sender.reply = { id, _ in id == "A" ? .never : .now(.init(outcome: .delivered)) }
+
+        scheduler.start(items) { [unowned self] in self.passEnded = true }
+        scheduler.waitUntilSettled()
+        clock.advance(to: sender.start.addingTimeInterval(129))
+        scheduler.waitUntilSettled()
+        XCTAssertEqual(sender.sends.map(\.crashId), ["A"])
+
+        clock.advance(to: sender.start.addingTimeInterval(130))
+        scheduler.waitUntilSettled()
+
+        XCTAssertEqual(sender.sends.map(\.crashId), ["A", "B"])
+        XCTAssertEqual(sender.times(of: "B"), [130])
+        XCTAssertEqual(store.record(for: "A")?.failedUploads, 1)
+        XCTAssertTrue(isStored("A"), "kept: it may still come back")
+        XCTAssertFalse(isStored("B"))
+        XCTAssertTrue(passEnded)
+    }
+
+    /// Counted on every launch it does not come back, the crash reaches the failed-upload limit and
+    /// is deleted without being sent again.
+    func test_aHybridHandOverThatNeverComesBack_isDeleted_onceItReachesTheFailedUploadLimit() throws {
+        let items = try storeCrashes(["A"], failedUploads: CrashDeliveryScheduler.maxFailedUploads - 1)
+        sender.awaitingHybrid = ["A"]
+        sender.reply = { _, _ in .never }
+
+        deliver(items)
+        XCTAssertEqual(store.record(for: "A")?.failedUploads, CrashDeliveryScheduler.maxFailedUploads)
+        XCTAssertTrue(isStored("A"), "precondition: kept until the next pass")
+
+        passEnded = false
+        deliver(items)
+
+        XCTAssertTrue(passEnded)
+        XCTAssertEqual(sender.sends.map(\.crashId), ["A"], "not handed over again")
+        XCTAssertFalse(isStored("A"))
     }
 
     func test_offline_sendsNothing() throws {

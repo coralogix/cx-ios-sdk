@@ -204,12 +204,17 @@ final class CrashRecoveryAcrossLaunchesTests: XCTestCase {
         let recovered = expectation(description: "recovery complete")
         sdk.completeCrashRecovery { recovered.fulfill() }
         if let hybrid, !hybrid.answers {
-            // Nothing answers this send. The hand-over runs on the batch worker, and has to be
-            // there before the clock below runs the answer wait out.
+            // Nothing answers, so every send waits out its answer timeout. Each hand-over runs on
+            // the batch worker, and has to be there before the clock runs that wait out.
             scheduler.waitUntilSettled()
-            if clock.nextDate != nil {
-                wait(for: [expectation(for: NSPredicate { _, _ in !hybrid.handedCrashes.isEmpty }, evaluatedWith: nil)],
-                     timeout: 10)
+            var sends = 0
+            while let next = clock.nextDate {
+                sends += 1
+                let handedOver = sends
+                wait(for: [expectation(for: NSPredicate { _, _ in hybrid.handedCrashes.count >= handedOver },
+                                       evaluatedWith: nil)], timeout: 10)
+                clock.advance(to: next)
+                scheduler.waitUntilSettled()
             }
         } else {
             scheduler.waitUntilAnswered()
@@ -1337,9 +1342,9 @@ extension CrashRecoveryAcrossLaunchesTests {
         XCTAssertNil(store.record(for: crash.crashId))
     }
 
-    /// One crash that does not come back ends the launch's pass, without counting a failed upload:
-    /// it and the crashes behind it wait for the next launch, which hands them over again.
-    func test_hybrid_aCrashThatNeverComesBack_isKeptUncounted_andEndsThePass() throws {
+    /// A crash that does not come back (a wrapper that drops it sends no mark) is counted as a failed
+    /// upload and the pass goes on: the crash behind it is handed over on the same launch.
+    func test_hybrid_aCrashThatNeverComesBack_isCountedAsAFailedUpload_andTheNextIsHandedOver() throws {
         let store = CrashDeliveryStore.temporary()
         var crashIds: [String] = []
         for session in ["S1", "S2"] {
@@ -1353,12 +1358,12 @@ extension CrashRecoveryAcrossLaunchesTests {
 
         let sdk = try launch(store: store, uploader: uploader, framework: reactNative, hybrid: silent)
 
-        XCTAssertEqual(silent.handedCrashes.count, 1, "the crash behind it is not handed over on this launch")
+        XCTAssertEqual(silent.handedCrashes.count, 2, "the crash behind it is handed over on this launch too")
         XCTAssertTrue(uploader.crashes.isEmpty, "nothing is uploaded that did not come back")
-        XCTAssertEqual(store.copies().count, 2)
-        XCTAssertEqual(crashIds.map { store.record(for: $0)?.failedUploads }, [0, 0], "no answer is not a failed upload")
-        XCTAssertEqual(crashIds.filter { sdk.isAwaitingHybridBeforeSend(crashId: $0) }.count, 1,
-                       "the crash handed over is still expected back")
+        XCTAssertEqual(store.copies().count, 2, "kept: either may still come back")
+        XCTAssertEqual(crashIds.map { store.record(for: $0)?.failedUploads }, [1, 1])
+        XCTAssertEqual(crashIds.filter { sdk.isAwaitingHybridBeforeSend(crashId: $0) }.count, 2,
+                       "both crashes handed over are still expected back")
 
         let delivering = SwitchableUploader()
         try launch(store: store, uploader: delivering, framework: reactNative,
