@@ -31,7 +31,7 @@ extension CoralogixRum {
             defer { Self.liveInstanceLock.unlock() }
             Self.liveInstance = self
             RumBus.shared.rumPublish(.currentState(sessionId: session.sessionId,
-                                                   sessionStartTime: Self.epochMillis(session.creationDate),
+                                                   sessionStartTime: Self.wholeSecondMillis(session.creationDate),
                                                    kept: session.kept,
                                                    idle: session.idle,
                                                    maskTag: RumBus.maskTag,
@@ -41,7 +41,7 @@ extension CoralogixRum {
                                                    applicationName: config.applicationName))
         }, changed: { [weak self] session in
             self?.publishToBus(.sessionChanged(sessionId: session.sessionId,
-                                               sessionStartTime: Self.epochMillis(session.creationDate),
+                                               sessionStartTime: Self.wholeSecondMillis(session.creationDate),
                                                kept: session.kept,
                                                idle: session.idle))
         })
@@ -139,7 +139,8 @@ extension CoralogixRum {
         return encoded.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    private static func epochMillis(_ seconds: TimeInterval) -> Int {
-        Int((seconds * 1000).rounded())
+    /// RUM's events report the creation time in whole seconds; the player looks replays up by that value.
+    private static func wholeSecondMillis(_ seconds: TimeInterval) -> Int {
+        Int(seconds) * 1000
     }
 }
