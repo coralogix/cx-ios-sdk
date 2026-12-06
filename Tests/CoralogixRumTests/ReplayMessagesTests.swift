@@ -414,6 +414,68 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertEqual(try exportedHasRecording(first, rum, uploader), true, "this launch's previous session")
     }
 
+    /// RED-now. RUM keeps the flag for its current and previous session. A RecordingStarted for the last
+    /// launch's session, accepted before this launch rotates, must not push this launch's own session C
+    /// out of that memory: after rotating to D and recording D, C — now the previous session — still reports it.
+    func testRecordingStarted_forTheLastLaunchsSession_doesNotEvictThisLaunchsPreviousSession() throws {
+        let lastLaunch = "last-launch-" + UUID().uuidString.lowercased()
+        let sm = Self.sessionManager()
+        sm.lastLaunchSession = LastLaunchSession(sessionId: lastLaunch,
+                                                 creationDate: Date().addingTimeInterval(-600).timeIntervalSince1970,
+                                                 sampledIn: true)
+        let (rum, uploader) = try start(sm: sm)
+        let c = try XCTUnwrap(sm.currentSessionId)
+
+        CoralogixRum.publish(.recordingStarted(sessionId: c))
+        CoralogixRum.publish(.recordingStarted(sessionId: lastLaunch))
+        CoralogixRum.drainBus()
+        XCTAssertEqual(try exportedHasRecording(lastLaunch, rum, uploader), true, "fixture: the last launch's session accepted")
+
+        rum.createNewSession()
+        let d = try XCTUnwrap(sm.currentSessionId)
+        XCTAssertNotEqual(c, d, "fixture: rotated")
+        CoralogixRum.publish(.recordingStarted(sessionId: d))
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(try exportedHasRecording(c, rum, uploader), true, "the previous session keeps its flag")
+        XCTAssertEqual(try exportedHasRecording(d, rum, uploader), true, "the current session")
+    }
+
+    /// RED-now. The final record of the session a rotation ends describes that session only. A
+    /// RecordingStarted for the NEW session, handled after the rotation released the session lock but
+    /// before the ended session's final record is built, must not mark the ended session recorded.
+    ///
+    /// Seam: the exporter's own `sessionEndedCallback` (fired after the unlock, before
+    /// `recordEndedSession`) is wrapped so the message is delivered through the bus in exactly that window.
+    func testRecordingStarted_forTheNewSession_inTheRotationWindow_doesNotMarkTheEndedSession() throws {
+        let sm = SessionManager(snapshotStore: .temporary(launchId: "rotation-window-launch"))
+        let (rum, uploader) = try start(sm: sm)
+        let a = try XCTUnwrap(sm.currentSessionId)
+        let exporterEnded = try XCTUnwrap(sm.sessionEndedCallback, "fixture: the exporter's callback is installed")
+        var deliveredIn: String?
+        sm.sessionEndedCallback = { [weak sm] in
+            if let b = sm?.currentSessionId {
+                deliveredIn = b
+                CoralogixRum.publish(.recordingStarted(sessionId: b))
+                CoralogixRum.drainBus()
+            }
+            exporterEnded()
+        }
+
+        rum.createNewSession()
+        sm.sessionEndedCallback = exporterEnded
+        let b = try XCTUnwrap(sm.currentSessionId)
+        XCTAssertNotEqual(a, b, "fixture: rotated")
+        XCTAssertEqual(deliveredIn, b, "fixture: RecordingStarted(B) was handled inside the window")
+        rum.flush()
+        try XCTUnwrap(rum.coralogixExporter).sessionRecorder.waitForPendingWrites()
+
+        XCTAssertEqual(sm.snapshotStore.record(for: a)?.hasRecording, false, "A was never recorded")
+        XCTAssertEqual(sm.snapshotStore.record(for: b)?.hasRecording, true, "B was")
+        XCTAssertEqual(try exportedHasRecording(a, rum, uploader), false, "events of A report no recording")
+        XCTAssertEqual(try exportedHasRecording(b, rum, uploader), true, "events of B do")
+    }
+
     /// RED-now. The session snapshot reports the recording too (an error always carries a snapshot).
     func testSnapshot_reportsHasRecording() throws {
         let (rum, uploader) = try start()

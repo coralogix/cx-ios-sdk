@@ -43,6 +43,42 @@ final class SessionSnapshotStoreTests: XCTestCase {
         XCTAssertTrue(files(in: directory).contains("old-launch.json"), "not deleted as corrupt")
     }
 
+    /// GUARD. Downgrade: an earlier version decodes a launch file as one record. A file this version
+    /// writes, holding a previous record as well, still decodes that way, as its latest record.
+    func test_aFileThisVersionWrites_decodesAsItsLatestRecord_inAnEarlierVersion() throws {
+        let directory = SessionSnapshotStore.temporaryDirectory()
+        let store = SessionSnapshotStore.temporary(directory: directory, launchId: "this-launch")
+        let previous = record("previous-session", errorCount: 1)
+        let latest = SessionSnapshotRecord(sessionId: "latest-session", errorCount: 2, viewCount: 3, actionCount: 4,
+                                           hasRecording: true, viewName: "Checkout", viewNumber: 1, appName: "TestApp",
+                                           appVersion: "1.0", osVersion: "17.0")
+        store.persist(previous)
+        store.persist(latest)
+        XCTAssertEqual(SessionSnapshotStore.temporary(directory: directory, launchId: "later").record(for: previous.sessionId),
+                       previous, "fixture: the file holds the previous record too")
+
+        let bytes = try Data(contentsOf: directory.appendingPathComponent("this-launch.json"))
+        XCTAssertEqual(try JSONDecoder().decode(SessionSnapshotRecord.self, from: bytes), latest)
+    }
+
+    /// RED-now. A session's recording flag only ever goes from false to true ("nothing clears it"):
+    /// a final record of the session written after a late mark, still saying false, does not undo the
+    /// mark, and a later launch reads the session as recorded.
+    func test_aLateMark_survivesTheSessionsFinalRecordWrittenAfterIt() {
+        let directory = SessionSnapshotStore.temporaryDirectory()
+        let store = SessionSnapshotStore.temporary(directory: directory, launchId: "this-launch")
+        store.persist(record("A"))
+        store.markRecorded("A")
+        store.persist(record("A", errorCount: 1)) // A's final record, built before the mark reached it
+        store.persist(record("B"))
+
+        XCTAssertEqual(store.record(for: "A")?.hasRecording, true, "this launch: the mark stays")
+        let later = SessionSnapshotStore.temporary(directory: directory, launchId: "later")
+        XCTAssertEqual(later.record(for: "A")?.hasRecording, true, "a later launch: the mark stays")
+        XCTAssertEqual(later.record(for: "A")?.errorCount, 1, "fixture: the final record was written")
+        XCTAssertEqual(later.record(for: "B")?.hasRecording, false, "B was never marked")
+    }
+
     /// A recovered crash is exported after init, and this launch's own first snapshot can be
     /// exported before it — that write must not take the crashed session's record away.
     func test_previousLaunchRecord_survivesThisLaunchsFirstSnapshot() {
