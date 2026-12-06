@@ -551,6 +551,32 @@ final class CrashDeliveryTests: XCTestCase {
         }
     }
 
+    /// `shutdown()` can land after `export` found its exporter live and before the stored crash is
+    /// handed over. That hand-over is still the retired instance's: its answer must not send the
+    /// crash next to the one the new instance hands over itself.
+    func test_shutdownDuringAHandOver_theOldAnswerDoesNotSendTheCrashAgain() throws {
+        let oldHanded = HandedToBeforeSend()
+        let old = makeHybridRum(beforeSend: oldHanded.append)
+        let oldExporter = try XCTUnwrap(old.coralogixExporter)
+        oldExporter.spanUploader = StubUploader()
+        CoralogixExporter.testExportCallback = { _ in old.shutdown() }
+        defer { CoralogixExporter.testExportCallback = nil }
+        _ = oldExporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        CoralogixExporter.testExportCallback = nil
+        let answerToOld = try handedCrash(oldHanded)
+
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        let answerToNew = try handedCrash(handed)
+
+        exporter.sendBeforeSendData(data: [answerToOld])
+        exporter.sendBeforeSendData(data: [answerToNew])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertEqual(uploader.uploadedKinds, [.storedCrash])
+        XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-id"))
+    }
+
     /// An export already on the network when the host calls `shutdown()` is not waited for past
     /// the bound, as Android caps its own shutdown at 5 s.
     func test_shutdown_waitsAtMostTheBound_forAnExportAlreadyOnTheNetwork() throws {

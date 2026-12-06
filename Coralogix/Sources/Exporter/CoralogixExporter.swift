@@ -225,6 +225,12 @@ public class CoralogixExporter: SpanExporter {
     private func rememberHandedCrash(_ crashId: String, spanId: String) {
         crashUploadLock.lock()
         defer { crashUploadLock.unlock() }
+        // `retire()` sets the flag before it empties this table, so a hand-over it already emptied
+        // the table for goes straight to the retired list, which keeps its answer from being sent.
+        guard !isRetired else {
+            Self.rememberRetiredCrashHandOvers([spanId])
+            return
+        }
         handedCrashes.append((spanId, crashId))
         if handedCrashes.count > Self.maxHandedCrashes {
             handedCrashes.removeFirst(handedCrashes.count - Self.maxHandedCrashes)

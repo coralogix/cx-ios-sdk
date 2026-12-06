@@ -36,9 +36,11 @@ final class CrashDeliveryUITests: CrashE2ETestCase {
         XCTAssertTrue(waitFor { self.endpoint.events.contains { self.message($0) == "a live error" } },
                       "control: the round trip hands back what it keeps")
         XCTAssertTrue(endpoint.crashes.isEmpty)
-        relaunch(dropping)
+        XCTAssertTrue(storedCrashes().isEmpty, "a hybrid crash keeps nothing on disk")
+        // A beforeSend that keeps everything: a copy left on disk would be sent now.
+        relaunch(["hybridBeforeSend": true])
         settle()
-        XCTAssertTrue(endpoint.crashes.isEmpty, "a hybrid crash keeps nothing on disk")
+        XCTAssertTrue(endpoint.crashes.isEmpty)
     }
 
     func testCrash_isSentOnceByTheNextLaunch_inARequestOfItsOwn() {
