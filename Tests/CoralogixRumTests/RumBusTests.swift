@@ -17,7 +17,7 @@
 //        case sessionChanged(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool)
 //        case configUpdate(publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
 //        case shuttingDown
-//        case flushing }
+//        case flushing(fatal: Bool) }
 //    enum ReplayToRum: Sendable, Equatable {
 //        case recordingStarted(sessionId: String)
 //        case recordingStateChanged(sessionId: String, state: RumBusRecordingState, reason: String)
@@ -53,6 +53,19 @@
 //  The live instance is the most recently initialized one; any other instance publishes nothing, and
 //  nothing is published while RUM is not initialized. Flushing goes out on every RUM flush: the app's
 //  `flush()`, the batch timer's export, the background flush and the crash-report flush.
+//
+//  Flushing's `fatal` (`case flushing(fatal: Bool)`, with a one-line doc comment saying why replay needs it:
+//  replay drains records still waiting on an image only before a crash, never on a routine upload):
+//    true  ONLY for the flush a live hybrid crash report starts — `reportError(..., isCrash: true)` on either
+//          hybrid overload (stack-trace or obfuscated), the React Native fatal (`source: "crash"`) included.
+//          That is how both plugins report a fatal today (RN JS fatal handler; Flutter `reportError(isCrash:)`),
+//          so neither plugin changes.
+//    false for every other flush: the app's public `flush()` (RN's bridge `flushSpans` after a fatal included),
+//          the batch timer's export, the background flush, and a stored crash/hang/JS-fatal sent on a later
+//          launch (`sendStoredCrash`). Native PLCrashReporter crashes still publish nothing at crash time.
+//  No new public or SPI entry point. The implementation may add ONE internal (not SPI, not public) way for
+//  the hybrid crash flush to say it is fatal (an internal `flushSpans` variant or parameter); tests do not
+//  call it — they go through the existing `reportError` / `flush()` / background / timer entry points.
 //
 //  Every test is marked RED-now (fails until the bus is reshaped) or GUARD (states a property the
 //  implementation must not break). Until the reshaped types exist the file does not compile: that is
@@ -722,8 +735,8 @@ final class RumBusTests: XCTestCase {
         XCTAssertEqual(late.all, [])
     }
 
-    /// RED-now (compile). The app's own flush() publishes Flushing.
-    func testFlushing_onAppFlush() {
+    /// RED-now (compile). The app's own flush() publishes Flushing, not fatal: an app flush is a routine upload.
+    func testFlushing_onAppFlush_isNotFatal() {
         let rum = CoralogixRum(options: Self.options())
         defer { rum.shutdown() }
         let rec = subscribeAndSkipCurrentState()
@@ -731,11 +744,12 @@ final class RumBusTests: XCTestCase {
         rum.flush()
         CoralogixRum.drainBus()
 
-        XCTAssertEqual(rec.all, [.flushing])
+        XCTAssertEqual(rec.all, [.flushing(fatal: false)])
     }
 
-    /// RED-now. RUM's background flush publishes Flushing, at once (not on the batch timer's next tick).
-    func testFlushing_onBackgroundFlush() {
+    /// RED-now (compile). RUM's background flush publishes Flushing, at once (not on the batch timer's next
+    /// tick), not fatal.
+    func testFlushing_onBackgroundFlush_isNotFatal() {
         let rum = CoralogixRum(options: Self.options())
         defer { rum.shutdown() }
         let rec = subscribeAndSkipCurrentState()
@@ -743,11 +757,13 @@ final class RumBusTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         CoralogixRum.drainBus()
 
-        XCTAssertTrue(rec.all.contains(.flushing), "the background flush is a RUM flush: \(rec.all)")
+        XCTAssertTrue(rec.all.contains(.flushing(fatal: false)), "the background flush is a RUM flush: \(rec.all)")
+        XCTAssertFalse(rec.all.contains(.flushing(fatal: true)), "and never a fatal one: \(rec.all)")
     }
 
-    /// RED-now. The crash-report flush (a hybrid crash report flushes the batch queue) publishes Flushing, at once.
-    func testFlushing_onCrashReportFlush() {
+    /// RED-now. The live crash-report flush (a hybrid crash report flushes the batch queue before the process
+    /// may die) publishes a fatal Flushing, at once.
+    func testFlushing_onCrashReportFlush_isFatal() {
         let rum = CoralogixRum(options: Self.options())
         defer { rum.shutdown() }
         let rec = subscribeAndSkipCurrentState()
@@ -755,23 +771,100 @@ final class RumBusTests: XCTestCase {
         rum.reportError(message: "boom", stackTrace: [], errorType: "Fatal", isCrash: true)
         CoralogixRum.drainBus()
 
-        XCTAssertTrue(rec.all.contains(.flushing), "the crash-report flush is a RUM flush: \(rec.all)")
+        XCTAssertTrue(rec.all.contains(.flushing(fatal: true)), "the live crash-report flush is fatal: \(rec.all)")
     }
 
-    /// RED-now. The batch timer's export is a RUM flush too: with an event queued and no flush() from the
-    /// app, Flushing arrives on its own within a few batch intervals.
-    func testFlushing_onTheBatchTimer() {
+    /// RED-now. React Native's JS fatal handler reports `isCrash: true, source: "crash"`, then calls the
+    /// bridge's `flushSpans` (public `flush()`). The report's flush is fatal; the app-style flush is not.
+    func testFlushing_onReactNativeJsFatal_isFatal_andTheBridgeFlushAfterItIsNot() {
+        let rum = CoralogixRum(options: Self.options(), sdkFramework: .reactNative(version: "1.0.0"))
+        rum.crashDeliveryStore = CrashDeliveryStore.temporary()
+        defer {
+            rum.shutdown()
+            CoralogixRum.mobileSDK = MobileSDK(sdkFramework: .swift)
+        }
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.reportError(message: "js boom", stackTrace: [], errorType: "TypeError", isCrash: true, source: "crash")
+        CoralogixRum.drainBus()
+        XCTAssertTrue(rec.all.contains(.flushing(fatal: true)), "the JS fatal's flush is fatal: \(rec.all)")
+
+        rec.clear()
+        rum.flush()
+        CoralogixRum.drainBus()
+        XCTAssertEqual(rec.all, [.flushing(fatal: false)], "the bridge's flush() after it stays a routine flush")
+    }
+
+    /// RED-now. Flutter reports a crash through the obfuscated overload with `isCrash: true`: fatal Flushing.
+    func testFlushing_onFlutterObfuscatedCrashReport_isFatal() {
+        let rum = CoralogixRum(options: Self.options(), sdkFramework: .flutter(version: "1.0.0"))
+        defer {
+            rum.shutdown()
+            CoralogixRum.mobileSDK = MobileSDK(sdkFramework: .swift)
+        }
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.reportError(message: "dart boom", obfuscatedStackTrace: ["0x00000000003da15f"], arch: "arm64",
+                        buildId: "build", isCrash: true)
+        CoralogixRum.drainBus()
+
+        XCTAssertTrue(rec.all.contains(.flushing(fatal: true)), "the Dart crash report's flush is fatal: \(rec.all)")
+    }
+
+    /// GUARD. A hybrid error that is not a crash flushes nothing, so it sends no Flushing at all.
+    func testNonCrashHybridError_sendsNoFlushing() {
+        let rum = CoralogixRum(options: Self.options(), sdkFramework: .flutter(version: "1.0.0"))
+        defer {
+            rum.shutdown()
+            CoralogixRum.mobileSDK = MobileSDK(sdkFramework: .swift)
+        }
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.reportError(message: "caught", stackTrace: [], errorType: "StateError", isCrash: false)
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(rec.all.filter { if case .flushing = $0 { return true } else { return false } }, [],
+                       "no flush, no Flushing: \(rec.all)")
+    }
+
+    /// RED-now (compile). A crash stored by an earlier launch and sent now flushes, but the process is not
+    /// dying: not fatal.
+    func testFlushing_onStoredCrashSentOnALaterLaunch_isNotFatal() throws {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let marker = HangMarker(detectedAt: Date(), pid: 1, session: nil, threads: nil, liveDelivered: false)
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("rumbus-hang-\(UUID().uuidString).json")
+        try JSONEncoder().encode(marker).write(to: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        let record = StoredCrashRecord.fixture(crashId: "stored-hang")
+        let stored = StoredCrashRecord(crashId: record.crashId, kind: .anr, crashTime: record.crashTime,
+                                       failedUploads: 0, session: record.session, counters: record.counters)
+        let rec = subscribeAndSkipCurrentState()
+
+        rum.sendStoredCrash(CrashDeliveryScheduler.Item(crashId: stored.crashId, copy: copy), as: stored) { _ in }
+        CoralogixRum.drainBus()
+
+        XCTAssertTrue(rec.all.contains(.flushing(fatal: false)), "the stored report's send is a RUM flush: \(rec.all)")
+        XCTAssertFalse(rec.all.contains(.flushing(fatal: true)), "a report from an earlier launch is not fatal: \(rec.all)")
+    }
+
+    /// RED-now (compile). The batch timer's export is a RUM flush too: with an event queued and no flush() from
+    /// the app, a non-fatal Flushing arrives on its own within a few batch intervals, and never a fatal one.
+    func testFlushing_onTheBatchTimer_isNotFatal() {
         let rum = CoralogixRum(options: Self.options())
         defer { rum.shutdown() }
         let flushed = expectation(description: "Flushing from the batch timer")
         flushed.assertForOverFulfill = false
+        let rec = Recorder()
         subscriptions.append(CoralogixRum.subscribe { message in
-            if message == .flushing { flushed.fulfill() }
+            rec.record(message)
+            if message == .flushing(fatal: false) { flushed.fulfill() }
         })
 
         rum.log(severity: .info, message: "queued-for-the-timer")
 
         wait(for: [flushed], timeout: TimeInterval(Global.BatchSpan.scheduleDelay.rawValue) * 4)
+        XCTAssertFalse(rec.all.contains(.flushing(fatal: true)), "the timer's export is never fatal: \(rec.all)")
     }
 
     // MARK: - Delivery
@@ -794,7 +887,7 @@ final class RumBusTests: XCTestCase {
         guard all.count == 5 else { return XCTFail("expected 5 messages, got \(all)") }
         XCTAssertEqual(Array(all[0..<3]), ["A", "B", "C"].map(Self.configUpdate(app:)))
         Self.assertSessionChanged(all[3], sm: sm, kept: true, idle: false)
-        XCTAssertEqual(all[4], .flushing)
+        XCTAssertEqual(all[4], .flushing(fatal: false))
     }
 
     /// RED-now. A blocked handler does not block RUM's caller (fire-and-forget).
@@ -1149,7 +1242,7 @@ private final class Recorder: @unchecked Sendable {
     func record(_ message: RumToReplay) { lock.lock(); recorded.append(message); lock.unlock() }
     func clear() { lock.lock(); recorded = []; lock.unlock() }
     var all: [RumToReplay] { lock.lock(); defer { lock.unlock() }; return recorded }
-    var messages: [RumToReplay] { all.filter { $0 != .flushing } }
+    var messages: [RumToReplay] { all.filter { if case .flushing = $0 { return false } else { return true } } }
 }
 
 private final class IdleArms: @unchecked Sendable {
