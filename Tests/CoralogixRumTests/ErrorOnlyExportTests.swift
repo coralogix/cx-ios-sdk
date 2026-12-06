@@ -615,18 +615,36 @@ final class ErrorOnlyExportTests: XCTestCase {
         XCTAssertTrue(uploader.uploadedSpans.isEmpty, "A session without an error sends nothing.")
     }
 
-    /// Routed under another session id, the crash would be that session's error. It is not sent,
-    /// and its file is kept: a later launch hands it over again.
-    func testHybrid_aStoredCrashHandedBackUnderAnotherSession_isNotSent_andIsKept() throws {
+    /// Routed under another session id, the crash would be that session's error. It is not sent, and
+    /// is finished with: the customer's beforeSend would move it again on every launch.
+    func testHybrid_aStoredCrashHandedBackUnderAnotherSession_isNotSent_andIsFinishedWith() throws {
         let (exporter, uploader, crash) = try handStoredCrashToJS()
 
         exporter.sendBeforeSendData(data: forging([crash], onlyWithErrorMode: true, sessionId: "b"))
         waitForCrashAndDrain(exporter)
 
-        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-a"), .notAttempted, "Answered, and not finished with.")
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-a"), .policyDropped)
+        XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-a"), "Finished with: its file is deleted.")
         XCTAssertTrue(uploader.uploadedSpans.isEmpty)
         XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("a"))
         XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("b"))
+    }
+
+    /// A crash of a session held until an error that comes back without its session context cannot
+    /// be placed in that session. It is not sent, and is finished with rather than handed over again
+    /// on every launch.
+    func testHybrid_aStoredCrashHandedBackWithoutItsSessionContext_isNotSent_andIsFinishedWith() throws {
+        let (exporter, uploader, crash) = try handStoredCrashToJS()
+        var withoutSession = cxRum(crash)
+        withoutSession[Keys.sessionContext.rawValue] = nil
+
+        exporter.sendBeforeSendData(data: [crash.merging([Keys.text.rawValue: [Keys.cxRum.rawValue: withoutSession]]) { _, edited in edited }])
+        waitForCrashAndDrain(exporter)
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-a"), .policyDropped)
+        XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-a"), "Finished with: its file is deleted.")
+        XCTAssertTrue(uploader.uploadedSpans.isEmpty, "Neither the crash nor what its session held is sent.")
+        XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("a"))
     }
 
     /// The app-backgrounded event reaches its session's buffer when it comes back, not inside

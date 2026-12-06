@@ -586,9 +586,10 @@ public class CoralogixExporter: SpanExporter {
     /// decided on what came back, as it is after the native `beforeSend`.
     private func sendReturnedCrash(_ event: [String: Any], id: String) {
         guard let restored = restoringErrorOnlyMode(in: event) else {
-            // Kept for a later launch, which hands it over again.
-            Log.e("[CoralogixExporter] stored crash \(id) came back from beforeSend without its session — not sent")
-            recordCrashOutcome(CrashUploadAnswer(outcome: .notAttempted), ids: [id])
+            // The customer's beforeSend took it out of its session, and would again on every
+            // launch, so it is finished with like a crash that beforeSend dropped.
+            Log.e("[CoralogixExporter] stored crash \(id) came back from beforeSend without its session — dropped")
+            recordCrashOutcome(CrashUploadAnswer(outcome: .policyDropped), ids: [id])
             return
         }
         sendStoredCrash(crashOfErrorOnlySession([restored]), id: id, ifNothingIsLeft: .policyDropped)
