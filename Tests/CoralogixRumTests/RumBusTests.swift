@@ -44,7 +44,9 @@
 //        re-arms; an idle session has none armed until activity or a rotation arms one again.
 //        Default: a real one-shot timer that fires after `delay` on its own, without activity.
 //
-//  `CurrentState.maskTag` is the constant "cxMask". `sessionStartTime` is epoch milliseconds.
+//  `CurrentState.maskTag` is the constant "cxMask". `sessionStartTime` is epoch milliseconds of the session's
+//  creation truncated to the whole second (`Int(creationDate) * 1000`) — the value RUM's own events report as
+//  `session_creation_date`, which the player looks replays up by. In CurrentState and SessionChanged alike.
 //  `kept` is the session's sampling decision (`SessionManager.isSessionSampledIn`), false for a session
 //  held until an error (`SessionManager.isSessionErrorOnly`). `domain` is the
 //  configured `CoralogixDomain`'s raw value (its base URL), `applicationName` the options' application.
@@ -867,6 +869,48 @@ final class RumBusTests: XCTestCase {
         XCTAssertFalse(rec.all.contains(.flushing(fatal: true)), "the timer's export is never fatal: \(rec.all)")
     }
 
+    // MARK: - Session start time matches RUM's events
+
+    /// RED-now. The player finds a replay by the session start time RUM's own events report, which RUM
+    /// stamps in whole seconds. CurrentState must carry that same value, not the creation time's real
+    /// milliseconds, or every replay of a session created mid-second is filed where the player never looks.
+    func testCurrentState_sessionStartTime_equalsTheOneRumsExportedEventsReport() throws {
+        let sm = Self.sessionManager()
+        let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
+        defer { rum.shutdown() }
+        try Self.makeTheSessionStartMidSecond(rum, sm)
+        let sessionId = try XCTUnwrap(sm.sessionMetadata?.sessionId)
+
+        let rec = subscribe()
+        CoralogixRum.drainBus()
+        guard case let .currentState(id, start, _, _, _, _, _, _, _)? = rec.all.first else {
+            return XCTFail("first message must be CurrentState, got \(rec.all)")
+        }
+        XCTAssertEqual(id, sessionId, "Precondition: CurrentState is the live session")
+
+        let exported = try exportedSessionStartTime(rum, sessionId: sessionId)
+        XCTAssertEqual(start, exported, "CurrentState's sessionStartTime must equal RUM's exported session_creation_date")
+    }
+
+    /// RED-now. The same for SessionChanged after a rotation.
+    func testSessionChanged_sessionStartTime_equalsTheOneRumsExportedEventsReport() throws {
+        let sm = Self.sessionManager()
+        let rum = CoralogixRum(options: Self.options(), sessionManager: sm)
+        defer { rum.shutdown() }
+        let rec = subscribeAndSkipCurrentState()
+
+        try Self.makeTheSessionStartMidSecond(rum, sm, rotateAtLeastOnce: true)
+        CoralogixRum.drainBus()
+        let sessionId = try XCTUnwrap(sm.sessionMetadata?.sessionId)
+        guard case let .sessionChanged(id, start, _, _)? = rec.messages.last else {
+            return XCTFail("expected SessionChanged last, got \(rec.messages)")
+        }
+        XCTAssertEqual(id, sessionId, "Precondition: the last SessionChanged is the live session")
+
+        let exported = try exportedSessionStartTime(rum, sessionId: sessionId)
+        XCTAssertEqual(start, exported, "SessionChanged's sessionStartTime must equal RUM's exported session_creation_date")
+    }
+
     // MARK: - Delivery
 
     /// RED-now. One queue, publish order.
@@ -1146,6 +1190,40 @@ final class RumBusTests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// Rotates until the live session was created at least 1 ms into a second, so a millisecond start time
+    /// and a whole-second one cannot agree by chance (a creation exactly on the second is ~1 in 1000).
+    private static func makeTheSessionStartMidSecond(_ rum: CoralogixRum, _ sm: SessionManager,
+                                                     rotateAtLeastOnce: Bool = false) throws {
+        func midSecond() -> Bool {
+            guard let created = sm.sessionMetadata?.sessionCreationDate else { return false }
+            let millisIntoTheSecond = (created - created.rounded(.down)) * 1000
+            return millisIntoTheSecond >= 1 && millisIntoTheSecond < 999
+        }
+        if rotateAtLeastOnce { rum.createNewSession() }
+        for _ in 0..<20 where !midSecond() { rum.createNewSession() }
+        XCTAssertTrue(midSecond(), "Precondition: the live session started mid-second")
+    }
+
+    /// The `session_context.session_creation_date` RUM uploads on a log in session `sessionId`.
+    private func exportedSessionStartTime(_ rum: CoralogixRum, sessionId: String,
+                                          file: StaticString = #filePath, line: UInt = #line) throws -> Int {
+        let uploader = CapturingSpanUploader()
+        try XCTUnwrap(rum.coralogixExporter, file: file, line: line).spanUploader = uploader
+        let marker = "start-time-\(UUID().uuidString)"
+        rum.log(severity: .info, message: marker)
+        let flushed = expectation(description: "flushed")
+        rum.flush { flushed.fulfill() }
+        wait(for: [flushed], timeout: 10)
+        let event = try XCTUnwrap(uploader.cxRumPayloads().first {
+            ($0[Keys.logContext.rawValue] as? [String: Any])?[Keys.message.rawValue] as? String == marker
+        }, "the log must upload", file: file, line: line)
+        let session = try XCTUnwrap(event[Keys.sessionContext.rawValue] as? [String: Any], file: file, line: line)
+        XCTAssertEqual(session[Keys.sessionId.rawValue] as? String, sessionId, "Precondition: the event is in the live session",
+                       file: file, line: line)
+        return try XCTUnwrap(session[Keys.sessionCreationDate.rawValue] as? Int, "exported session_creation_date",
+                             file: file, line: line)
+    }
+
     private func subscribe() -> Recorder {
         let rec = Recorder()
         subscriptions.append(CoralogixRum.subscribe { rec.record($0) })
@@ -1220,7 +1298,8 @@ final class RumBusTests: XCTestCase {
                                         file: StaticString = #filePath, line: UInt = #line) {
         let seconds = sm.sessionMetadata?.sessionCreationDate ?? 0
         XCTAssertGreaterThan(start, 1_600_000_000_000, "epoch milliseconds, not seconds", file: file, line: line)
-        XCTAssertEqual(Double(start), seconds * 1000, accuracy: 1, file: file, line: line)
+        // Whole seconds, as RUM's own events stamp it (the player looks replays up by that value).
+        XCTAssertEqual(start, Int(seconds) * 1000, file: file, line: line)
     }
 
     private static func assertSessionChanged(_ message: RumToReplay?, sm: SessionManager, kept: Bool, idle: Bool,
