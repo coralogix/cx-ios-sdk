@@ -71,7 +71,9 @@ final class RecordingFlagRotationRaceTests: XCTestCase {
         CoralogixRum.publish(.recordingStarted(sessionId: a))
         CoralogixRum.drainBus()
         XCTAssertEqual(rotation.wait(timeout: .now() + 5), .success, "fixture: the rotation finished")
-        rum.flush()
+        let flushed = expectation(description: "flushed")
+        rum.flush { flushed.fulfill() }
+        wait(for: [flushed], timeout: 10)
         try XCTUnwrap(rum.coralogixExporter).sessionRecorder.waitForPendingWrites()
 
         XCTAssertEqual(hookCalls.value, 1, "fixture: markRecorded reached the hook once")

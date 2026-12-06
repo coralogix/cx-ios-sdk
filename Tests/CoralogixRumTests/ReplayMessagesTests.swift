@@ -364,7 +364,7 @@ final class ReplayMessagesTests: XCTestCase {
 
         CoralogixRum.publish(.recordingStarted(sessionId: first))
         CoralogixRum.drainBus()
-        rum.flush()
+        flushAndWait(rum)
         try XCTUnwrap(rum.coralogixExporter).sessionRecorder.waitForPendingWrites()
 
         let later = SessionSnapshotStore.temporary(directory: directory, launchId: "later-launch")
@@ -467,7 +467,7 @@ final class ReplayMessagesTests: XCTestCase {
         let b = try XCTUnwrap(sm.currentSessionId)
         XCTAssertNotEqual(a, b, "fixture: rotated")
         XCTAssertEqual(deliveredIn, b, "fixture: RecordingStarted(B) was handled inside the window")
-        rum.flush()
+        flushAndWait(rum)
         try XCTUnwrap(rum.coralogixExporter).sessionRecorder.waitForPendingWrites()
 
         XCTAssertEqual(sm.snapshotStore.record(for: a)?.hasRecording, false, "A was never recorded")
@@ -847,6 +847,13 @@ final class ReplayMessagesTests: XCTestCase {
         let uploader = CapturingSpanUploader()
         try XCTUnwrap(rum.coralogixExporter).spanUploader = uploader
         return (rum, uploader)
+    }
+
+    /// Returns once the flush has exported what was pending, so a later export counts only its own event.
+    private func flushAndWait(_ rum: CoralogixRum) {
+        let flushed = expectation(description: "flushed")
+        rum.flush { flushed.fulfill() }
+        wait(for: [flushed], timeout: 10)
     }
 
     /// Exports one event stamped with `sessionId` through RUM's own exporter and returns its hasRecording.
