@@ -117,42 +117,62 @@ final class CrashMappingRulesTests: XCTestCase {
         return report
     }()
 
-    private func assertSegfaultOfTheCrashedThread(_ crash: MappedCrash,
+    /// Maps `report` as a SIGSEGV with its code, then as each other thread's fault that can win the
+    /// guard (SIGSEGV, SIGBUS, SIGTRAP) with no named code, so the message is the signal alone.
+    private func assertSegfaultOfTheCrashedThread(_ report: FakeReport,
                                                   file: StaticString = #filePath, line: UInt = #line) throws {
-        XCTAssertEqual(crash.kind, .signal, "only a SIGABRT report is the exception's own", file: file, line: line)
-        XCTAssertEqual(crash.errorType, "SIGSEGV", file: file, line: line)
-        XCTAssertEqual(crash.errorMessage, "SIGSEGV (SEGV_MAPERR)", "the signal's message, not the other thread's exception",
+        try assertSignalCrash(CrashReportMapper.map(report), signal: "SIGSEGV", message: "SIGSEGV (SEGV_MAPERR)",
+                              file: file, line: line)
+        for signal in ["SIGSEGV", "SIGBUS", "SIGTRAP"] {
+            for code in [nil, "#0"] as [String?] {
+                var other = report
+                other.signalName = signal
+                other.signalCode = code
+                try assertSignalCrash(CrashReportMapper.map(other), signal: signal, message: signal,
+                                      file: file, line: line)
+            }
+        }
+    }
+
+    private func assertSignalCrash(_ crash: MappedCrash, signal: String, message: String,
+                                   file: StaticString, line: UInt) throws {
+        let label = "\(signal) (\(message))"
+        XCTAssertEqual(crash.kind, .signal, "\(label): only a SIGABRT report is the exception's own", file: file, line: line)
+        XCTAssertEqual(crash.errorType, signal, label, file: file, line: line)
+        XCTAssertEqual(crash.errorMessage, message, "\(label): the signal's message, not the other thread's exception",
                        file: file, line: line)
         let threads = try decodedThreads(crash)
-        XCTAssertEqual(threads.count, 1, "only the signal thread is sent", file: file, line: line)
-        XCTAssertEqual(threads.first?.count, 250, "uncapped, as a signal crash", file: file, line: line)
-        XCTAssertEqual(threads.first?.first?[Keys.binary.rawValue], "HostApp", "the crashed thread's stack", file: file, line: line)
-        XCTAssertNil(crash.jsFatalDescription, "names no JS fatal", file: file, line: line)
-        XCTAssertEqual(crash.context?.session?.id, "S-two-threads", "the custom data still attributes it", file: file, line: line)
+        XCTAssertEqual(threads.count, 1, "\(label): only the signal thread is sent", file: file, line: line)
+        XCTAssertEqual(threads.first?.count, 250, "\(label): uncapped, as a signal crash", file: file, line: line)
+        XCTAssertEqual(threads.first?.first?[Keys.binary.rawValue], "HostApp", "\(label): the crashed thread's stack",
+                       file: file, line: line)
+        XCTAssertNil(crash.jsFatalDescription, "\(label): names no JS fatal", file: file, line: line)
+        XCTAssertEqual(crash.context?.session?.id, "S-two-threads", "\(label): the custom data still attributes it",
+                       file: file, line: line)
     }
 
     func test_aSegfaultCarryingACxxSection_isASignalCrash() throws {
-        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(Self.segfault))
+        try assertSegfaultOfTheCrashedThread(Self.segfault)
     }
 
     func test_aSegfaultCarryingAJsErrorCxxSection_isASignalCrash_namingNoJsFatal() throws {
         var report = Self.segfault
         report.customData = Data(#"{"v":1,"session":{"session_id":"S-two-threads","session_creation_time":1700000000000,"is_session_sampled_in":true},"cxx":{"type":"N8facebook3jsi7JSErrorE","what":"Exception in HostFunction: Unhandled JS Exception: TypeError: undefined is not a function, js engine: hermes"}}"#.utf8)
-        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(report))
+        try assertSegfaultOfTheCrashedThread(report)
     }
 
     func test_aSegfaultCarryingAnObjCExceptionName_isASignalCrash() throws {
         var report = Self.segfault
         report.exceptionName = "NSInvalidArgumentException"
         report.exceptionReason = "-[NSNull length]: unrecognized selector sent to instance 0x1f0e3c6c8"
-        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(report))
+        try assertSegfaultOfTheCrashedThread(report)
     }
 
     func test_aSegfaultCarryingAnRCTFatalName_isASignalCrash_namingNoJsFatal() throws {
         var report = Self.segfault
         report.exceptionName = "RCTFatalException: Unhandled JS Exception: TypeError: undefined is not a function"
         report.exceptionReason = "Unhandled JS Exception: TypeError: undefined is not a function"
-        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(report))
+        try assertSegfaultOfTheCrashedThread(report)
     }
 
     /// GUARD (the non-vacuous half). The same sections on a SIGABRT report are the exception's own.

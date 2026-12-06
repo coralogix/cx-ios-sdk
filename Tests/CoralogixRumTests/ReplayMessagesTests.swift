@@ -370,6 +370,8 @@ final class ReplayMessagesTests: XCTestCase {
         let later = SessionSnapshotStore.temporary(directory: directory, launchId: "later-launch")
         XCTAssertEqual(later.record(for: first)?.hasRecording, true, "the previous session's late recording reached disk")
         XCTAssertEqual(later.record(for: second)?.hasRecording, false, "the live session has not recorded")
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(files, ["late-recording-launch.json"], "one file per launch")
     }
 
     /// RED-now. After a relaunch, RecordingStarted for the session the previous launch ended in

@@ -11,19 +11,14 @@
 //  SANCTIONED SYMBOLS (the implementation may create exactly this; the test uses nothing else new):
 //
 //    `SessionManager.afterRecordedSessionRead: (() -> Void)?` — internal, nil in production, set
-//        by tests only. `markRecorded(_:)` calls it once per call, after it has read which session
-//        is live and before it changes any live-session state (`hasRecording` or whatever replaces
-//        it). In the fixed design — the check against the message's own session id and the set
-//        done as one step under the lock a rotation takes — the hook runs inside that step. If the
-//        fixed design changes no live-session state at all (the live flag derived from the
-//        recorded memory), the hook runs after the session joins that memory, before return.
-//        It must not be called anywhere else, and calling it before the live-session read is not
-//        allowed: that placement would let this test pass over the race it exists to catch.
+//        by tests only. `markRecorded(_:)` checks the message's own session id against the live
+//        session and sets the live flag as one step, holding the session lock a rotation takes.
+//        The hook is called once per call, inside that step, after the live-session read and
+//        before the set — never before the read, never outside the lock, nowhere else.
 //
-//  The test rotates from inside the hook on another thread and gives that rotation 0.5 s to finish
-//  before letting `markRecorded` go on. A rotation that completes inside the hook (no lock held)
-//  and one that blocks until `markRecorded` is done (lock held) are both accepted: only the
-//  outcome is pinned — A's record says recorded, B's record and the live flag say not.
+//  The test rotates from inside the hook on another thread. With the lock held, that rotation
+//  cannot finish until `markRecorded` returns: the hook's 0.5 s wait for it must time out. Then
+//  A's record says recorded, B's record and the live flag say not.
 //
 
 import XCTest
@@ -61,6 +56,7 @@ final class RecordingFlagRotationRaceTests: XCTestCase {
 
         let rotation = DispatchGroup()
         let hookCalls = Counter()
+        let duringHook = Box<DispatchTimeoutResult>()
         sm.afterRecordedSessionRead = {
             hookCalls.increment()
             rotation.enter()
@@ -68,8 +64,8 @@ final class RecordingFlagRotationRaceTests: XCTestCase {
                 rum.createNewSession()
                 rotation.leave()
             }
-            // Lets an unlocked rotation finish here; a locked one waits for markRecorded instead.
-            _ = rotation.wait(timeout: .now() + 0.5)
+            // Held by markRecorded's lock, the rotation cannot finish while the hook runs.
+            duringHook.set(rotation.wait(timeout: .now() + 0.5))
         }
 
         CoralogixRum.publish(.recordingStarted(sessionId: a))
@@ -79,6 +75,7 @@ final class RecordingFlagRotationRaceTests: XCTestCase {
         try XCTUnwrap(rum.coralogixExporter).sessionRecorder.waitForPendingWrites()
 
         XCTAssertEqual(hookCalls.value, 1, "fixture: markRecorded reached the hook once")
+        XCTAssertEqual(duringHook.value, .timedOut, "the rotation waits for markRecorded's check-and-set")
         let b = try XCTUnwrap(sm.currentSessionId)
         XCTAssertNotEqual(a, b, "fixture: rotated to a new session")
 
@@ -95,4 +92,11 @@ private final class Counter {
     private var count = 0
     var value: Int { lock.lock(); defer { lock.unlock() }; return count }
     func increment() { lock.lock(); count += 1; lock.unlock() }
+}
+
+private final class Box<Value> {
+    private let lock = NSLock()
+    private var stored: Value?
+    var value: Value? { lock.lock(); defer { lock.unlock() }; return stored }
+    func set(_ value: Value) { lock.lock(); stored = value; lock.unlock() }
 }

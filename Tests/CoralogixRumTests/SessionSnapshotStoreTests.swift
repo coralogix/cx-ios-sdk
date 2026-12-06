@@ -27,6 +27,22 @@ final class SessionSnapshotStoreTests: XCTestCase {
                                               ofItemAtPath: directory.appendingPathComponent("\(launchId).json").path)
     }
 
+    /// GUARD. A launch's file as earlier versions wrote it — one encoded record — is still read
+    /// after an upgrade, whatever the file holds from now on, and is not deleted as corrupt.
+    func test_aFileOfAnEarlierVersion_holdingOneRecord_isStillRead() throws {
+        let directory = SessionSnapshotStore.temporaryDirectory()
+        let old = SessionSnapshotRecord(sessionId: "old", errorCount: 2, viewCount: 3, actionCount: 4, hasRecording: true,
+                                        viewName: "Checkout", viewNumber: 1, appName: "TestApp", appVersion: "1.0",
+                                        osVersion: "17.0")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(old).write(to: directory.appendingPathComponent("old-launch.json"))
+
+        let store = SessionSnapshotStore.temporary(directory: directory, launchId: "new")
+
+        XCTAssertEqual(store.record(for: "old"), old)
+        XCTAssertTrue(files(in: directory).contains("old-launch.json"), "not deleted as corrupt")
+    }
+
     /// A recovered crash is exported after init, and this launch's own first snapshot can be
     /// exported before it — that write must not take the crashed session's record away.
     func test_previousLaunchRecord_survivesThisLaunchsFirstSnapshot() {
