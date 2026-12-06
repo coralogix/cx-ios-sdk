@@ -92,6 +92,8 @@ extension CoralogixRum {
         case .recordingStarted(let sessionId):
             guard sessionManager.isCurrentOrPreviousSession(sessionId) else { return }
             sessionManager.markRecorded(sessionId)
+            // A late one for the previous session: its final record is already written.
+            coralogixExporter?.sessionRecorder.markRecorded(sessionId)
         case .recordingStateChanged(_, let state, let reason):
             // Logged under RUM's current session whatever the message names, as the browser does.
             let event: Keys = state == .start ? .recordingStart : .recordingStop

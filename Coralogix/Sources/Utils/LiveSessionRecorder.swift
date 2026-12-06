@@ -29,6 +29,12 @@ final class LiveSessionRecorder {
         }
     }
 
+    /// Marks `sessionId` recorded in its written record, after the writes scheduled so far — the
+    /// final record of a session a rotation just ended among them.
+    func markRecorded(_ sessionId: String) {
+        queue.async { [store] in store.markRecorded(sessionId) }
+    }
+
     /// Waits for the writes scheduled so far. Tests only.
     func waitForPendingWrites() {
         queue.sync {}

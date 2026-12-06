@@ -306,11 +306,25 @@ public class SessionManager {
                                        value: String(_isSessionErrorOnly))
     }
 
-    var hasRecording: Bool = false {
-        didSet {
-            if hasRecording != oldValue { notifyCountersChanged() }
+    /// Guarded by `sessionLock`.
+    private var _hasRecording = false
+    var hasRecording: Bool {
+        get {
+            sessionLock.lock()
+            defer { sessionLock.unlock() }
+            return _hasRecording
+        }
+        set {
+            sessionLock.lock()
+            let changed = _hasRecording != newValue
+            _hasRecording = newValue
+            sessionLock.unlock()
+            if changed { notifyCountersChanged() }
         }
     }
+
+    /// Tests only: runs inside `markRecorded`'s locked step, between the live-session read and the set.
+    internal var afterRecordedSessionRead: (() -> Void)?
 
     /// Fired after any session counter changes, outside `countersLock`.
     private var _countersChanged: (() -> Void)?
@@ -526,7 +540,14 @@ public class SessionManager {
         Self.recordedSessions.append(sessionId)
         if Self.recordedSessions.count > 2 { Self.recordedSessions.removeFirst(Self.recordedSessions.count - 2) }
         Self.recordedSessionsLock.unlock()
-        if sessionId == currentSessionId { hasRecording = true }
+        // One locked step, so a rotation cannot land between the check and the set and flag the new session.
+        sessionLock.lock()
+        let isLive = sessionMetadata?.sessionId == sessionId
+        afterRecordedSessionRead?()
+        let changed = isLive && !_hasRecording
+        if isLive { _hasRecording = true }
+        sessionLock.unlock()
+        if changed { notifyCountersChanged() }
     }
 
     /// Whether an event of `sessionId` reports a recording. Asked against the event's own session, not the live one;
@@ -536,11 +557,13 @@ public class SessionManager {
     }
 
     /// Whether `sessionId` is the live session or the one right before it, after any rotation that is due.
+    /// Until this launch first rotates, the one before it is the session the last launch ended in.
     func isCurrentOrPreviousSession(_ sessionId: String) -> Bool {
         _ = getSessionMetadata()
         sessionLock.lock()
         defer { sessionLock.unlock() }
-        return sessionMetadata?.sessionId == sessionId || prevSessionMetadata?.sessionId == sessionId
+        let previous = prevSessionMetadata.map { $0.sessionId } ?? _lastLaunchSession?.sessionId
+        return sessionMetadata?.sessionId == sessionId || previous == sessionId
     }
     
     public func incrementErrorCounter() {
@@ -758,7 +781,10 @@ public class SessionManager {
         self.clickCount = 0
         countersLock.unlock()
         // Runs after a rotation released the lock: a recording replay already reported for the new session stays.
-        self.hasRecording = currentSessionId.map(Self.isRemembered) ?? false
+        // Read and set in one locked step: a RecordingStarted for the new session cannot land in between.
+        sessionLock.lock()
+        _hasRecording = sessionMetadata.map { Self.isRemembered($0.sessionId) } ?? false
+        sessionLock.unlock()
         notifyCountersChanged()
     }
     
