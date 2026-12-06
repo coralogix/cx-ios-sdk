@@ -6,6 +6,11 @@
 //  delivered, so a crash recovered launches later still reports the session, view, counters and
 //  versions it happened under. A crash whose session left no record is dropped.
 //
+//  A React Native fatal's own native report is a SIGABRT one: the exception records itself, then
+//  aborts. A report with any other signal that still carries the fatal's C++ section or
+//  `RCTFatalException` (another thread faulted first) is a signal crash, never dropped as the
+//  fatal's report. No new symbol: the fix is in `CrashReportMapper.kind(of:context:)`'s rule.
+//
 
 import XCTest
 import CrashReporter
@@ -74,15 +79,22 @@ private func liveReportData(sessionId: String?, adopted: Bool = true, exception:
 /// with the description as its reason; PLCrashReporter records the exception, then the process
 /// aborts, so the report says SIGABRT. A live report says SIGTRAP instead, and is relabelled: both
 /// names are seven bytes, so the protobuf stays valid.
-private func reactNativeFatalReportData(sessionId: String, description: String) throws -> Data {
+private func reactNativeFatalReportData(sessionId: String, description: String, signal: String = "SIGABRT") throws -> Data {
     let exception = NSException(name: NSExceptionName("RCTFatalException: \(description)"), reason: description)
+    return try relabelled(try liveReportData(sessionId: sessionId, exception: exception), signal: signal)
+}
+
+/// A live report's SIGTRAP renamed `signal`, a seven-byte name, so the protobuf stays valid.
+private func relabelled(_ liveReport: Data, signal: String) throws -> Data {
     // Copied into bytes of its own: the report can come back over memory that cannot be written.
-    var data = Data([UInt8](try liveReportData(sessionId: sessionId, exception: exception)))
+    var data = Data([UInt8](liveReport))
     // The signal message's `name` field: tag 1, length-delimited, 7 bytes.
     let liveSignal = Data([0x0A, 0x07]) + Data("SIGTRAP".utf8)
     let range = try XCTUnwrap(data.range(of: liveSignal), "a live report records SIGTRAP")
     XCTAssertNil(data.range(of: liveSignal, in: range.upperBound..<data.endIndex), "only the signal names it")
-    data.replaceSubrange(range, with: Data([0x0A, 0x07]) + Data("SIGABRT".utf8))
+    let renamed = Data(signal.utf8)
+    XCTAssertEqual(renamed.count, 7, "fixture: a seven-byte signal name")
+    data.replaceSubrange(range, with: Data([0x0A, 0x07]) + renamed)
     return data
 }
 
@@ -810,15 +822,17 @@ private func heldFatal(session: String = "S1", process: ProcessIdentity? = thisP
 }
 
 /// The report a bridgeless app leaves: RN converts `RCTFatalException` to a C++ `jsi::JSError`,
-/// which the terminate handler records.
+/// which the terminate handler records, and then aborts: the report says SIGABRT. `signal` names
+/// another thread's fault that won the crash guard and still carries this section.
 private func bridgelessFatalReportData(sessionId: String, cxxType: String = CoralogixRum.jsErrorCxxType,
-                                       what: String = bridgelessWhat(reason: jsFatalDescription)) throws -> Data {
+                                       what: String = bridgelessWhat(reason: jsFatalDescription),
+                                       signal: String = "SIGABRT") throws -> Data {
     let whatJson = String(decoding: try JSONSerialization.data(withJSONObject: [what], options: [.fragmentsAllowed]),
                           as: UTF8.self).dropFirst().dropLast()
     let reporter = try XCTUnwrap(PLCrashReporter(configuration: PLCrashReporterConfig(signalHandlerType: .BSD,
                                                                                      symbolicationStrategy: [])))
     reporter.customData = Data(#"{"v":1,"session":{"session_id":"\#(sessionId)","session_creation_time":1700000000000,"is_session_sampled_in":true},"cxx":{"type":"\#(cxxType)","what":\#(whatJson)}}"#.utf8)
-    return try ANRThreads.withLiveReportLock { try reporter.generateLiveReportAndReturnError() }
+    return try relabelled(try ANRThreads.withLiveReportLock { try reporter.generateLiveReportAndReturnError() }, signal: signal)
 }
 
 extension CrashRecoveryAcrossLaunchesTests {
@@ -1001,6 +1015,55 @@ extension CrashRecoveryAcrossLaunchesTests {
             try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: uploader)
 
             XCTAssertEqual(uploader.crashes.count, 2, name)
+            XCTAssertTrue(store.copies().isEmpty, name)
+            XCTAssertTrue(store.jsFatals().isEmpty, name)
+        }
+    }
+
+    /// RED-now. Another thread's fault won the crash guard while the JS fatal was ending the process:
+    /// the report says SIGSEGV but still carries the fatal's C++ section or `RCTFatalException`. It is
+    /// not the fatal's own report — only a SIGABRT one is — so both are sent: the JS error again (its
+    /// live send was never delivered) and the native crash as a signal crash. Two events, never none.
+    func test_aSegfaultCarryingTheFatalsSections_isSentAlongsideTheHeldFatal() throws {
+        let reports: [(String, Data)] = [
+            ("bridge", try reactNativeFatalReportData(sessionId: "S1", description: jsFatalDescription, signal: "SIGSEGV")),
+            ("bridgeless", try bridgelessFatalReportData(sessionId: "S1", signal: "SIGSEGV")),
+        ]
+        for (name, data) in reports {
+            let store = CrashDeliveryStore.temporary()
+            self.store(try heldFatal(), in: store)
+            try leaveCrash(in: store, data: data)
+
+            let uploader = SwitchableUploader()
+            try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: uploader)
+
+            let messages = uploader.crashes.compactMap { value($0, .errorContext, .errorMessage) as? String }
+            XCTAssertEqual(uploader.crashes.count, 2, "\(name): the JS error and the native crash, got \(messages)")
+            XCTAssertTrue(messages.contains(jsMessage), "\(name): the held JS error is sent")
+            XCTAssertTrue(messages.contains { $0.hasPrefix("SIGSEGV") }, "\(name): the native crash is a signal crash, got \(messages)")
+            XCTAssertTrue(store.copies().isEmpty, name)
+            XCTAssertTrue(store.jsFatals().isEmpty, name)
+        }
+    }
+
+    /// RED-now. The same race when the JS fatal's live send was delivered: the native SIGSEGV report is
+    /// not the fatal's own, so it is not dropped as such — it is sent, as a signal crash.
+    func test_aSegfaultCarryingTheFatalsSections_isSent_whenTheFatalWasDeliveredLive() throws {
+        let reports: [(String, Data)] = [
+            ("bridge", try reactNativeFatalReportData(sessionId: "S1", description: jsFatalDescription, signal: "SIGSEGV")),
+            ("bridgeless", try bridgelessFatalReportData(sessionId: "S1", signal: "SIGSEGV")),
+        ]
+        for (name, data) in reports {
+            let store = CrashDeliveryStore.temporary()
+            self.store(try heldFatal(liveDelivered: true), in: store)
+            try leaveCrash(in: store, data: data)
+
+            let uploader = SwitchableUploader()
+            try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: uploader)
+
+            let messages = uploader.crashes.compactMap { value($0, .errorContext, .errorMessage) as? String }
+            XCTAssertEqual(uploader.crashes.count, 1, "\(name): the native crash, got \(messages)")
+            XCTAssertTrue(messages.first?.hasPrefix("SIGSEGV") == true, "\(name): sent as a signal crash, got \(messages)")
             XCTAssertTrue(store.copies().isEmpty, name)
             XCTAssertTrue(store.jsFatals().isEmpty, name)
         }

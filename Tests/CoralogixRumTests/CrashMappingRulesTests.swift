@@ -5,6 +5,10 @@
 //  the signal, and `error_message` says what crashed — the exception's name and reason, or the
 //  signal and its code. `ignoreErrors` now tries every pattern and the error type too.
 //
+//  The exception kinds (C++, Objective-C, React Native fatal) and their messages belong only to a
+//  SIGABRT report; any other signal maps to a signal crash with the signal thread's stack, even
+//  when the report carries another thread's exception. No new symbol.
+//
 
 import XCTest
 
@@ -94,6 +98,80 @@ final class CrashMappingRulesTests: XCTestCase {
         XCTAssertEqual(crash.kind, .rnFatal)
         XCTAssertEqual(crash.errorType, "SIGABRT")
         XCTAssertEqual(crash.errorMessage, "RCTFatalException: Unhandled JS Exception: TypeError: undefined is not a function")
+    }
+
+    // MARK: - Two threads crashing at once
+    //
+    // An uncaught exception records itself (the C++ section in the custom data, or the exception
+    // name and reason) and then aborts, so its own report always says SIGABRT. When another thread
+    // faults first and wins the crash guard, the report is that thread's signal and stack, still
+    // carrying the first thread's exception. Only a SIGABRT report is the exception's own; any
+    // other signal is a signal crash: the signal's message and only the signal thread's stack.
+    // The custom data's session still attributes it.
+
+    private static let segfault: FakeReport = {
+        var report = FakeReport()
+        report.signalName = "SIGSEGV"
+        report.signalCode = "SEGV_MAPERR"
+        report.customData = Data(#"{"v":1,"session":{"session_id":"S-two-threads","session_creation_time":1700000000000,"is_session_sampled_in":true},"cxx":{"type":"St13runtime_error","what":"boom"}}"#.utf8)
+        return report
+    }()
+
+    private func assertSegfaultOfTheCrashedThread(_ crash: MappedCrash,
+                                                  file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(crash.kind, .signal, "only a SIGABRT report is the exception's own", file: file, line: line)
+        XCTAssertEqual(crash.errorType, "SIGSEGV", file: file, line: line)
+        XCTAssertEqual(crash.errorMessage, "SIGSEGV (SEGV_MAPERR)", "the signal's message, not the other thread's exception",
+                       file: file, line: line)
+        let threads = try decodedThreads(crash)
+        XCTAssertEqual(threads.count, 1, "only the signal thread is sent", file: file, line: line)
+        XCTAssertEqual(threads.first?.count, 250, "uncapped, as a signal crash", file: file, line: line)
+        XCTAssertEqual(threads.first?.first?[Keys.binary.rawValue], "HostApp", "the crashed thread's stack", file: file, line: line)
+        XCTAssertNil(crash.jsFatalDescription, "names no JS fatal", file: file, line: line)
+        XCTAssertEqual(crash.context?.session?.id, "S-two-threads", "the custom data still attributes it", file: file, line: line)
+    }
+
+    func test_aSegfaultCarryingACxxSection_isASignalCrash() throws {
+        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(Self.segfault))
+    }
+
+    func test_aSegfaultCarryingAJsErrorCxxSection_isASignalCrash_namingNoJsFatal() throws {
+        var report = Self.segfault
+        report.customData = Data(#"{"v":1,"session":{"session_id":"S-two-threads","session_creation_time":1700000000000,"is_session_sampled_in":true},"cxx":{"type":"N8facebook3jsi7JSErrorE","what":"Exception in HostFunction: Unhandled JS Exception: TypeError: undefined is not a function, js engine: hermes"}}"#.utf8)
+        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(report))
+    }
+
+    func test_aSegfaultCarryingAnObjCExceptionName_isASignalCrash() throws {
+        var report = Self.segfault
+        report.exceptionName = "NSInvalidArgumentException"
+        report.exceptionReason = "-[NSNull length]: unrecognized selector sent to instance 0x1f0e3c6c8"
+        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(report))
+    }
+
+    func test_aSegfaultCarryingAnRCTFatalName_isASignalCrash_namingNoJsFatal() throws {
+        var report = Self.segfault
+        report.exceptionName = "RCTFatalException: Unhandled JS Exception: TypeError: undefined is not a function"
+        report.exceptionReason = "Unhandled JS Exception: TypeError: undefined is not a function"
+        try assertSegfaultOfTheCrashedThread(CrashReportMapper.map(report))
+    }
+
+    /// GUARD (the non-vacuous half). The same sections on a SIGABRT report are the exception's own.
+    func test_anAbortCarryingTheSameSections_keepsTheExceptionKind() {
+        var cxx = Self.segfault
+        cxx.signalName = "SIGABRT"
+        cxx.signalCode = "#0"
+        XCTAssertEqual(CrashReportMapper.map(cxx).kind, .cxx)
+        XCTAssertEqual(CrashReportMapper.map(cxx).errorMessage, "std::runtime_error: boom")
+
+        var objc = cxx
+        objc.exceptionName = "NSInvalidArgumentException"
+        objc.exceptionReason = "boom"
+        XCTAssertEqual(CrashReportMapper.map(objc).kind, .objcException)
+
+        objc.exceptionName = "RCTFatalException: Unhandled JS Exception: TypeError: x"
+        objc.exceptionReason = "Unhandled JS Exception: TypeError: x"
+        XCTAssertEqual(CrashReportMapper.map(objc).kind, .rnFatal)
+        XCTAssertEqual(CrashReportMapper.map(objc).jsFatalDescription, "TypeError: x")
     }
 
     // MARK: - Bare signal

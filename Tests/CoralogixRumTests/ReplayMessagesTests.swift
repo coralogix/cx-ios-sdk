@@ -37,6 +37,11 @@
 //    hasRecording: `session_context.hasRecording`, read against the event's own session id. RUM keeps it for
 //        the current and the previous session, accepts a late RecordingStarted for the previous one, keeps it
 //        across a re-init, and persists it so an event of that session on a later launch still carries it.
+//        A late RecordingStarted for the previous session is persisted too: a later launch's
+//        `SessionSnapshotStore.record(for:)` answers for that session with hasRecording true (a launch's file
+//        may hold more than its latest record; no new symbol). After a relaunch, the previous session is
+//        the one the last launch ended in (`SessionManager.lastLaunchSession`) until this launch first
+//        rotates, as on Android, where it comes from the persisted last session.
 //    internal header: `X-Coralogix-Internal: 1`, name matched case-insensitively; hybrid `request_headers`
 //        checked as a dictionary and as a JSON string (a string that does not parse carries no header).
 //
@@ -343,6 +348,68 @@ final class ReplayMessagesTests: XCTestCase {
 
         let later = SessionSnapshotStore.temporary(directory: directory, launchId: "later-launch")
         XCTAssertEqual(later.record(for: sessionId)?.hasRecording, true)
+    }
+
+    /// RED-now. A late RecordingStarted for the previous session — its first upload landed after the
+    /// rotation — is persisted with that session's record, so a later launch reads it as recorded.
+    /// The live session's persisted record stays as it was.
+    func testLateRecordingStarted_forThePreviousSession_isPersistedForALaterLaunch() throws {
+        let directory = SessionSnapshotStore.temporaryDirectory()
+        let (rum, _) = try start(sm: SessionManager(snapshotStore: .temporary(directory: directory,
+                                                                             launchId: "late-recording-launch")))
+        let first = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        rum.createNewSession()
+        let second = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        XCTAssertNotEqual(first, second, "fixture: rotated")
+
+        CoralogixRum.publish(.recordingStarted(sessionId: first))
+        CoralogixRum.drainBus()
+        rum.flush()
+        try XCTUnwrap(rum.coralogixExporter).sessionRecorder.waitForPendingWrites()
+
+        let later = SessionSnapshotStore.temporary(directory: directory, launchId: "later-launch")
+        XCTAssertEqual(later.record(for: first)?.hasRecording, true, "the previous session's late recording reached disk")
+        XCTAssertEqual(later.record(for: second)?.hasRecording, false, "the live session has not recorded")
+    }
+
+    /// RED-now. After a relaunch, RecordingStarted for the session the previous launch ended in
+    /// (`SessionManager.lastLaunchSession`, read from the persisted session metadata) is accepted,
+    /// as Android accepts it: until this launch first rotates, that session is RUM's previous one.
+    func testRecordingStarted_forTheLastLaunchsSession_isAccepted() throws {
+        let lastLaunch = "last-launch-" + UUID().uuidString.lowercased()
+        let sm = Self.sessionManager()
+        sm.lastLaunchSession = LastLaunchSession(sessionId: lastLaunch,
+                                                 creationDate: Date().addingTimeInterval(-600).timeIntervalSince1970,
+                                                 sampledIn: true)
+        let (rum, uploader) = try start(sm: sm)
+        let current = try XCTUnwrap(sm.currentSessionId)
+        XCTAssertNotEqual(current, lastLaunch, "fixture: a new launch's session")
+
+        CoralogixRum.publish(.recordingStarted(sessionId: lastLaunch))
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(try exportedHasRecording(lastLaunch, rum, uploader), true, "the last launch's session recorded")
+        XCTAssertEqual(try exportedHasRecording(current, rum, uploader), false, "the current session has not")
+    }
+
+    /// GUARD (bounds the acceptance above). Once this launch has rotated, the last launch's session
+    /// is two sessions back: its RecordingStarted is dropped, while this launch's first session is accepted.
+    func testRecordingStarted_forTheLastLaunchsSession_afterThisLaunchRotated_isDropped() throws {
+        let lastLaunch = "last-launch-" + UUID().uuidString.lowercased()
+        let sm = Self.sessionManager()
+        sm.lastLaunchSession = LastLaunchSession(sessionId: lastLaunch,
+                                                 creationDate: Date().addingTimeInterval(-600).timeIntervalSince1970,
+                                                 sampledIn: true)
+        let (rum, uploader) = try start(sm: sm)
+        let first = try XCTUnwrap(sm.currentSessionId)
+        rum.createNewSession()
+
+        CoralogixRum.publish(.recordingStarted(sessionId: lastLaunch))
+        CoralogixRum.publish(.recordingStarted(sessionId: first))
+        CoralogixRum.drainBus()
+
+        XCTAssertEqual(try exportedHasRecording(lastLaunch, rum, uploader), false, "two sessions back")
+        XCTAssertEqual(try exportedHasRecording(first, rum, uploader), true, "this launch's previous session")
     }
 
     /// RED-now. The session snapshot reports the recording too (an error always carries a snapshot).
