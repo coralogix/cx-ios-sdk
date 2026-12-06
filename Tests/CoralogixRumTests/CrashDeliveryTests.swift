@@ -285,6 +285,35 @@ final class CrashDeliveryTests: XCTestCase {
         XCTAssertEqual(uploader.uploadedEvents.count, 1)
     }
 
+    /// A wrapper that hands an answered crash back again, in a later call, does not get it sent twice.
+    func test_hybridExport_aCrashHandedBackAgainInALaterCall_isUploadedOnce() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        let crash = try handedCrash(handed)
+
+        exporter.sendBeforeSendData(data: [crash])
+        exporter.waitForStoredCrashUploads()
+        exporter.sendBeforeSendData(data: [crash])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertEqual(uploader.uploadedEvents.count, 1)
+    }
+
+    /// A `beforeSendDropped` key that is not a mark is taken off the event before it is sent.
+    func test_hybridReturnedEvent_withAFalseDropMark_isSentWithoutTheKey() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        let kept = makeErrorSpan(isCrash: false)
+        _ = exporter.export(spans: [kept], explicitTimeout: nil)
+        var event = try handedEvent(of: kept, in: handed)
+        event[Keys.beforeSendDropped.rawValue] = false
+
+        exporter.sendBeforeSendData(data: [event])
+
+        let uploaded = try XCTUnwrap(uploader.uploadedEvents.first)
+        XCTAssertEqual(CoralogixExporter.spanId(of: uploaded), kept.spanId.hexString)
+        XCTAssertEqual(Set(uploaded.keys), Set(event.keys).subtracting([Keys.beforeSendDropped.rawValue]))
+    }
+
     /// A mark whose span id native never handed a stored crash over with settles nothing, and
     /// leaves the hand-overs still out as they were.
     func test_hybridExport_aMarkWithAnUnknownSpanId_deletesNothing() throws {

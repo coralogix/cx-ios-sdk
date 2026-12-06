@@ -72,7 +72,9 @@ final class CrashDeliveryScheduler {
 
     static let retrySlots: [TimeInterval] = [30, 120]
     static var lastSlot: TimeInterval { retrySlots.last ?? 0 }
-    /// The stored-crash request's 120 s bound, plus 10 s.
+    /// The stored-crash request's 120 s bound, plus 10 s. For a crash handed to a hybrid
+    /// `beforeSend` it covers the round trip as well: one that comes back late and then uploads
+    /// for long can still be answered after it, and the pass then ends as for any late answer.
     static let answerTimeout: TimeInterval = 130
     static let maxAge: TimeInterval = 7 * 24 * 60 * 60
     static let maxFailedUploads = 16

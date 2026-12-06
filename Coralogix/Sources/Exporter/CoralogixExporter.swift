@@ -89,6 +89,10 @@ public class CoralogixExporter: SpanExporter {
     /// settled. Oldest first.
     private var handedCrashes: [(spanId: String, crashId: String)] = []
     private static let maxHandedCrashes = 256
+    /// The span ids of hand-overs already answered, oldest first, capped at `maxHandedCrashes`: a
+    /// wrapper that hands the same crash back again in a later call would otherwise have it sent
+    /// a second time, as a live event. Guarded by `crashUploadLock`.
+    private var answeredCrashHandOvers: [String] = []
     private let crashUploadLock = NSLock()
     /// The span ids of `handedCrashes` still out when their exporter retired. Process-wide: after a
     /// re-init the wrapper answers the new instance. Oldest first, capped at `maxHandedCrashes`.
@@ -243,7 +247,17 @@ public class CoralogixExporter: SpanExporter {
         crashUploadLock.lock()
         defer { crashUploadLock.unlock() }
         guard let index = handedCrashes.firstIndex(where: { $0.spanId == spanId }) else { return nil }
+        answeredCrashHandOvers.append(spanId)
+        if answeredCrashHandOvers.count > Self.maxHandedCrashes {
+            answeredCrashHandOvers.removeFirst(answeredCrashHandOvers.count - Self.maxHandedCrashes)
+        }
         return handedCrashes.remove(at: index).crashId
+    }
+
+    private func wasAnsweredHandOver(spanId: String) -> Bool {
+        crashUploadLock.lock()
+        defer { crashUploadLock.unlock() }
+        return answeredCrashHandOvers.contains(spanId)
     }
 
     /// Whether the stored crash `id` was handed to a hybrid `beforeSend` and has not come back.
@@ -509,10 +523,16 @@ public class CoralogixExporter: SpanExporter {
         settleDropMarks(settled)
 
         var live: [[String: Any]] = []
+        // The mark is input only: a `false` one is not sent on with the event it came on.
         for event in returned where !Self.isDropMark(event) {
+            let event = event.filter { $0.key != Keys.beforeSendDropped.rawValue }
             let spanId = Self.spanId(of: event)
             if let spanId, settled.contains(spanId) { continue }
             guard let spanId, let crashId = takeHandedCrash(spanId: spanId) else {
+                if let spanId, wasAnsweredHandOver(spanId: spanId) {
+                    Log.d("[CoralogixExporter] a stored crash came back again after it was answered — dropped")
+                    continue
+                }
                 live.append(event)
                 continue
             }
