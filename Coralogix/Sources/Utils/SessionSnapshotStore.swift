@@ -110,6 +110,9 @@ final class SessionSnapshotStore {
     func persist(_ record: SessionSnapshotRecord) {
         lock.lock()
         defer { lock.unlock() }
+        var record = record
+        // The flag only goes from false to true: a record built before a late mark does not undo it.
+        if latestRecord?.sessionId == record.sessionId, latestRecord?.hasRecording == true { record.hasRecording = true }
         guard record != latestRecord else { return }
         if let latestRecord, latestRecord.sessionId != record.sessionId {
             previousRecord = latestRecord

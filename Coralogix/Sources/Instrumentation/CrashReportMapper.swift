@@ -90,6 +90,8 @@ enum CrashReportMapper {
     /// Android's cap for each thread of a JVM crash; a native crash sends one thread uncapped.
     static let maxFramesPerThread = 200
     static let rnFatalPrefix = "RCTFatalException"
+    /// The signal an uncaught exception's own report carries: it records itself, then aborts.
+    static let exceptionSignal = "SIGABRT"
     /// What `RCTExceptionsManager` puts before a JS fatal's description, on every React Native
     /// version. A native `RCTFatal` (a native module's error, a failed bundle load) has none.
     static let jsFatalMarker = "Unhandled JS Exception: "
@@ -139,7 +141,7 @@ enum CrashReportMapper {
     static func kind(of report: CrashReportReading, context: CrashContextEnvelope?) -> MappedCrash.Kind {
         // An exception aborts after recording itself; any other signal is another thread's fault that
         // won the crash guard, still carrying that exception.
-        guard report.signalName == "SIGABRT" else { return .signal }
+        guard report.signalName == exceptionSignal else { return .signal }
         guard let name = report.exceptionName, !name.isEmpty else {
             return context?.cxx == nil ? .signal : .cxx
         }

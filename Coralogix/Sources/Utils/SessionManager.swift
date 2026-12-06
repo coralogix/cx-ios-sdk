@@ -522,7 +522,7 @@ public class SessionManager {
         return self.hasRecording
     }
 
-    /// The latest recorded sessions, oldest first; only the current and the previous one matter. Process-wide,
+    /// The latest recorded sessions, oldest session first; only the current and the previous one matter. Process-wide,
     /// so a re-init, which builds a new manager, still reports them. Guarded by `recordedSessionsLock`.
     private static var recordedSessions: [String] = []
     private static let recordedSessionsLock = NSLock()
@@ -535,9 +535,13 @@ public class SessionManager {
 
     /// Replay recorded `sessionId`. The latest two stay remembered so a late event of the previous session still reports it.
     func markRecorded(_ sessionId: String) {
+        // Read before `recordedSessionsLock`: `reset()` takes that lock inside `sessionLock`.
+        let live = currentSessionId
         Self.recordedSessionsLock.lock()
         Self.recordedSessions.removeAll { $0 == sessionId }
-        Self.recordedSessions.append(sessionId)
+        // A session that is not live is older than the live one, so it goes before it and is evicted first.
+        let liveIndex = sessionId == live ? nil : live.flatMap { Self.recordedSessions.firstIndex(of: $0) }
+        Self.recordedSessions.insert(sessionId, at: liveIndex ?? Self.recordedSessions.endIndex)
         if Self.recordedSessions.count > 2 { Self.recordedSessions.removeFirst(Self.recordedSessions.count - 2) }
         Self.recordedSessionsLock.unlock()
         // One locked step, so a rotation cannot land between the check and the set and flag the new session.

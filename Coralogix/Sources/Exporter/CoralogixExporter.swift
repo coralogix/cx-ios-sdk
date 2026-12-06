@@ -348,7 +348,9 @@ public class CoralogixExporter: SpanExporter {
     /// The final record of the session a rotation just ended, taken before its counters reset.
     private func recordEndedSession() {
         guard let ended = sessionManager.getPrevSessionMetadata()?.sessionId, !ended.isEmpty else { return }
-        let record = sessionRecord(ended)
+        var record = sessionRecord(ended)
+        // Its own flag: the live one may already describe the new session.
+        record.hasRecording = sessionManager.hasRecording(forSession: ended)
         sessionRecorder.record { record }
     }
 
