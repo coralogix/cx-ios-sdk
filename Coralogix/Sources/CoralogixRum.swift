@@ -341,7 +341,7 @@ public class CoralogixRum {
             spanExporter: exporter,
             scheduleDelay: Double(Global.BatchSpan.scheduleDelay.rawValue),
             maxExportBatchSize: Global.BatchSpan.maxExportBatchSize.rawValue,
-            scheduledExportCallback: { [weak self] in self?.publishToBus(.flushing) }
+            scheduledExportCallback: { [weak self] in self?.publishToBus(.flushing(fatal: false)) }
         )
         
         // Installed directly, not wrapped in `parentBased`: a parent-based sampler would inherit the
@@ -612,7 +612,16 @@ public class CoralogixRum {
 
     /// Every RUM flush (the app's, background, crash) tells replay to flush too.
     internal func flushSpans(completion: (() -> Void)? = nil) {
-        self.publishToBus(.flushing)
+        self.flushSpans(announcing: .flushing(fatal: false), completion: completion)
+    }
+
+    /// The flush of a live hybrid crash report: the process may die right after, so replay is told it is fatal.
+    internal func flushCrashSpans() {
+        self.flushSpans(announcing: .flushing(fatal: true), completion: nil)
+    }
+
+    private func flushSpans(announcing message: RumToReplay, completion: (() -> Void)?) {
+        self.publishToBus(message)
         guard self.isInitialized, let tracerProviderSdk = self.tracerProviderSdk else {
             completion?()
             return

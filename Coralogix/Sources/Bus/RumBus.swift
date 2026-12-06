@@ -20,7 +20,8 @@ import Foundation
     case sessionChanged(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool)
     case configUpdate(publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
     case shuttingDown
-    case flushing
+    /// `fatal`: a live hybrid crash report is flushing; replay drains records still waiting on an image only then, never on a routine upload.
+    case flushing(fatal: Bool)
 }
 
 /// Replay to RUM messages.
