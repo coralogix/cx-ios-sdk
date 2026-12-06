@@ -26,6 +26,9 @@ omitted; the focus here is user-facing behavior changes.
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
 - The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 
+### Fixed
+- When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
+
 ## [2.26.3] - 2026-12-02
 
 ### Fixed

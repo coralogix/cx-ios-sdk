@@ -137,6 +137,9 @@ enum CrashReportMapper {
     }
 
     static func kind(of report: CrashReportReading, context: CrashContextEnvelope?) -> MappedCrash.Kind {
+        // An exception aborts after recording itself; any other signal is another thread's fault that
+        // won the crash guard, still carrying that exception.
+        guard report.signalName == "SIGABRT" else { return .signal }
         guard let name = report.exceptionName, !name.isEmpty else {
             return context?.cxx == nil ? .signal : .cxx
         }
