@@ -43,6 +43,50 @@ private final class SwitchableUploader: SpanUploading {
     }
 }
 
+/// Stands in for a wrapper's JS/Dart `beforeSend`: records what native hands over, and hands back
+/// at once what `answer` makes of each event. With no `answer` it never hands anything back, like
+/// a wrapper that is not listening.
+private final class HybridBeforeSend {
+    private let lock = NSLock()
+    private var _handed: [[String: Any]] = []
+    private let answer: (([String: Any]) -> [String: Any]?)?
+    /// The SDK whose events these are; set once it exists.
+    weak var sdk: CoralogixRum?
+
+    init(answer: (([String: Any]) -> [String: Any]?)? = nil) {
+        self.answer = answer
+    }
+
+    var answers: Bool { answer != nil }
+
+    var handedCrashes: [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        return _handed.filter(Self.isCrash)
+    }
+
+    func receive(_ batch: [[String: Any]]) {
+        lock.lock()
+        _handed += batch
+        lock.unlock()
+        guard let answer else { return }
+        let returned = batch.compactMap(answer)
+        if !returned.isEmpty { sdk?.sendBeforeSendData(returned) }
+    }
+
+    static func isCrash(_ event: [String: Any]) -> Bool {
+        let errorContext = CoralogixExporter.cxRum(of: event)?[Keys.errorContext.rawValue] as? [String: Any]
+        return errorContext?[Keys.isCrash.rawValue] as? Bool == true
+    }
+
+    /// A `beforeSend` that keeps every event as it is.
+    static let keepingEverything: ([String: Any]) -> [String: Any]? = { $0 }
+
+    /// A `beforeSend` that drops every crash: the wrapper hands back the mark in its place.
+    static let droppingCrashes: ([String: Any]) -> [String: Any]? = { event in
+        isCrash(event) ? try? makeBeforeSendDroppedMark(for: event) : event
+    }
+}
+
 private final class Counter {
     private let lock = NSLock()
     private var count = 0
@@ -135,6 +179,7 @@ final class CrashRecoveryAcrossLaunchesTests: XCTestCase {
                         instrumentations: [CoralogixExporterOptions.InstrumentationType: Bool]? = nil,
                         beforeSend: (([String: Any]) -> [String: Any]?)? = nil,
                         framework: SdkFramework = .swift,
+                        hybrid: HybridBeforeSend? = nil,
                         process: ProcessIdentity? = laterProcess) throws -> CoralogixRum {
         let manager = SessionManager(snapshotStore: snapshots ?? .relaunched(after: lastSession))
         manager.lastLaunchSession = nil
@@ -142,7 +187,9 @@ final class CrashRecoveryAcrossLaunchesTests: XCTestCase {
                                           ignoreErrors: ignoreErrors)
         options.version = version
         options.beforeSend = beforeSend
+        options.beforeSendCallBack = hybrid.map { wrapper in { wrapper.receive($0) } }
         let sdk = CoralogixRum(options: options, sdkFramework: framework, sessionManager: manager)
+        hybrid?.sdk = sdk
         launches.append(sdk)
         sdk.crashDeliveryStore = store
         sdk.ownProcess = process
@@ -156,8 +203,18 @@ final class CrashRecoveryAcrossLaunchesTests: XCTestCase {
         sdk.recoverPendingCrashes()
         let recovered = expectation(description: "recovery complete")
         sdk.completeCrashRecovery { recovered.fulfill() }
+        if let hybrid, !hybrid.answers {
+            // Nothing answers this send. The hand-over runs on the batch worker, and has to be
+            // there before the clock below runs the answer wait out.
+            scheduler.waitUntilSettled()
+            if clock.nextDate != nil {
+                wait(for: [expectation(for: NSPredicate { _, _ in !hybrid.handedCrashes.isEmpty }, evaluatedWith: nil)],
+                     timeout: 10)
+            }
+        } else {
+            scheduler.waitUntilAnswered()
+        }
         // Every retry slot passes at once: what this launch cannot deliver is left for the next.
-        scheduler.waitUntilAnswered()
         while let next = clock.nextDate {
             clock.advance(to: next)
             scheduler.waitUntilAnswered()
@@ -1189,6 +1246,218 @@ extension CrashRecoveryAcrossLaunchesTests {
         try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: uploader)
 
         XCTAssertEqual(uploader.crashes.count, CrashDeliveryStore.maxPerKind)
+        XCTAssertTrue(store.jsFatals().isEmpty)
+    }
+}
+
+// MARK: - Through a hybrid beforeSend
+
+/// With a wrapper `beforeSend` set, a stored crash is handed to it, and is sent, kept or deleted by
+/// what comes back; a React Native fatal takes the same round trip at crash time.
+extension CrashRecoveryAcrossLaunchesTests {
+
+    private var reactNative: SdkFramework { .reactNative(version: "0.19.1") }
+
+    private func errorMessage(_ crash: [String: Any]) -> String? {
+        value(crash, .errorContext, .errorMessage) as? String
+    }
+
+    func test_hybrid_aStoredCrashHandedBack_isSentAsItCameBack_andItsFileDeleted() throws {
+        let store = CrashDeliveryStore.temporary()
+        let crash = try leaveCrash(in: store, sessionId: "S1")
+        let uploader = SwitchableUploader()
+        let wrapper = HybridBeforeSend { event in
+            guard HybridBeforeSend.isCrash(event),
+                  var text = event[Keys.text.rawValue] as? [String: Any],
+                  var cxRum = text[Keys.cxRum.rawValue] as? [String: Any],
+                  var errorContext = cxRum[Keys.errorContext.rawValue] as? [String: Any] else { return event }
+            errorContext[Keys.errorMessage.rawValue] = "edited by beforeSend"
+            cxRum[Keys.errorContext.rawValue] = errorContext
+            text[Keys.cxRum.rawValue] = cxRum
+            return event.merging([Keys.text.rawValue: text]) { _, edited in edited }
+        }
+
+        try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: uploader,
+                   framework: reactNative, hybrid: wrapper)
+
+        XCTAssertEqual(wrapper.handedCrashes.count, 1, "the crash went through beforeSend")
+        XCTAssertEqual(uploader.crashes.map(errorMessage), ["edited by beforeSend"])
+        XCTAssertEqual(value(try XCTUnwrap(uploader.crashes.first), .sessionContext, .sessionId) as? String, "S1")
+        XCTAssertTrue(store.copies().isEmpty, "a delivered crash's copy is deleted")
+        XCTAssertNil(store.record(for: crash.crashId))
+    }
+
+    /// A retry rebuilds the span, so beforeSend gets the same crash again under a new span id.
+    func test_hybrid_aReturnedCrashWhoseUploadFails_isKept_andHandedOverAgainOnEachRetry() throws {
+        let store = CrashDeliveryStore.temporary()
+        let crash = try leaveCrash(in: store, sessionId: "S1")
+        let failing = SwitchableUploader()
+        failing.result = SwitchableUploader.serverError
+        let wrapper = HybridBeforeSend(answer: HybridBeforeSend.keepingEverything)
+
+        try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: failing,
+                   framework: reactNative, hybrid: wrapper)
+
+        XCTAssertEqual(failing.crashes.count, 3, "0 s, +30 s and +2 min")
+        let spanIds = wrapper.handedCrashes.compactMap(CoralogixExporter.spanId)
+        XCTAssertEqual(spanIds.count, 3, "handed over before each send")
+        XCTAssertEqual(Set(spanIds).count, 3, "under a new span id each time")
+        XCTAssertEqual(store.copies().count, 1, "an undelivered crash is kept")
+        XCTAssertEqual(store.record(for: crash.crashId)?.failedUploads, 3)
+    }
+
+    func test_hybrid_aReturnedCrashTheBackendRefusesForGood_isDeleted() throws {
+        let store = CrashDeliveryStore.temporary()
+        let crash = try leaveCrash(in: store, sessionId: "S1")
+        let refusing = SwitchableUploader()
+        refusing.result = SpanUploadResult(disposition: .permanentReject, httpStatus: 400, retryAfter: nil,
+                                           countsAsFailedUpload: false)
+
+        try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: refusing, framework: reactNative,
+                   hybrid: HybridBeforeSend(answer: HybridBeforeSend.keepingEverything))
+
+        XCTAssertEqual(refusing.crashes.count, 1, "sent once, and not retried")
+        XCTAssertTrue(store.copies().isEmpty, "sending it again cannot succeed")
+        XCTAssertNil(store.record(for: crash.crashId))
+    }
+
+    func test_hybrid_aCrashBeforeSendDropped_isDeleted_andNothingOfItIsUploaded() throws {
+        let store = CrashDeliveryStore.temporary()
+        let crash = try leaveCrash(in: store, sessionId: "S1")
+        let uploader = SwitchableUploader()
+        let wrapper = HybridBeforeSend(answer: HybridBeforeSend.droppingCrashes)
+
+        try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: uploader,
+                   framework: reactNative, hybrid: wrapper)
+
+        XCTAssertEqual(wrapper.handedCrashes.count, 1, "precondition: the crash was handed over, and its mark came back")
+        XCTAssertTrue(uploader.crashes.isEmpty)
+        XCTAssertFalse(uploader.events.contains { $0[Keys.beforeSendDropped.rawValue] != nil }, "the mark is not an event")
+        XCTAssertTrue(store.copies().isEmpty, "the customer dropped it: finished with")
+        XCTAssertNil(store.record(for: crash.crashId))
+    }
+
+    /// One crash that does not come back ends the launch's pass, without counting a failed upload:
+    /// it and the crashes behind it wait for the next launch, which hands them over again.
+    func test_hybrid_aCrashThatNeverComesBack_isKeptUncounted_andEndsThePass() throws {
+        let store = CrashDeliveryStore.temporary()
+        var crashIds: [String] = []
+        for session in ["S1", "S2"] {
+            let crash = try leaveCrash(in: store, sessionId: session)
+            store.save(.fixture(crashId: crash.crashId, sessionId: session, crashTime: crash.crashTime ?? Date(),
+                                counters: sessionRecord(of: session)))
+            crashIds.append(crash.crashId)
+        }
+        let uploader = SwitchableUploader()
+        let silent = HybridBeforeSend()
+
+        let sdk = try launch(store: store, uploader: uploader, framework: reactNative, hybrid: silent)
+
+        XCTAssertEqual(silent.handedCrashes.count, 1, "the crash behind it is not handed over on this launch")
+        XCTAssertTrue(uploader.crashes.isEmpty, "nothing is uploaded that did not come back")
+        XCTAssertEqual(store.copies().count, 2)
+        XCTAssertEqual(crashIds.map { store.record(for: $0)?.failedUploads }, [0, 0], "no answer is not a failed upload")
+        XCTAssertEqual(crashIds.filter { sdk.isAwaitingHybridBeforeSend(crashId: $0) }.count, 1,
+                       "the crash handed over is still expected back")
+
+        let delivering = SwitchableUploader()
+        try launch(store: store, uploader: delivering, framework: reactNative,
+                   hybrid: HybridBeforeSend(answer: HybridBeforeSend.keepingEverything))
+        XCTAssertEqual(delivering.crashes.count, 2, "the next launch hands both over again")
+        XCTAssertTrue(store.copies().isEmpty)
+    }
+
+    /// The hand-over outlives the pass that gave up on it: a late answer still sends the crash, and
+    /// a delivery still deletes its file.
+    func test_hybrid_aCrashThatComesBackAfterThePassEnded_isStillSent_andItsFileDeleted() throws {
+        let store = CrashDeliveryStore.temporary()
+        let crash = try leaveCrash(in: store, sessionId: "S1")
+        let uploader = SwitchableUploader()
+        let silent = HybridBeforeSend()
+        let sdk = try launch(store: store, lastSession: sessionRecord(of: "S1"), uploader: uploader,
+                             framework: reactNative, hybrid: silent)
+        XCTAssertEqual(store.copies().count, 1, "precondition: the pass ended with the crash still out")
+
+        sdk.sendBeforeSendData(silent.handedCrashes)
+        try XCTUnwrap(sdk.coralogixExporter).waitForStoredCrashUploads()
+        sdk.crashDeliveryScheduler.waitUntilSettled()
+
+        XCTAssertEqual(uploader.crashes.count, 1)
+        XCTAssertTrue(store.copies().isEmpty)
+        XCTAssertNil(store.record(for: crash.crashId))
+    }
+
+    // MARK: React Native fatals
+
+    private func reportFatal(through sdk: CoralogixRum) {
+        sdk.reportError(message: jsMessage, stackTrace: [], errorType: "TypeError", isCrash: true, source: "crash")
+        sdk.flush()
+    }
+
+    private func keptFatalIsSettled(in store: CrashDeliveryStore) -> XCTestExpectation {
+        expectation(for: NSPredicate { _, _ in (try? self.keptFatal(in: store))?.liveDelivered == true }, evaluatedWith: nil)
+    }
+
+    func test_hybrid_reactNativesFatal_goesToBeforeSend_andItsDeliveryIsRecordedWhenItComesBack() throws {
+        let store = CrashDeliveryStore.temporary()
+        let uploader = SwitchableUploader()
+        let wrapper = HybridBeforeSend(answer: HybridBeforeSend.keepingEverything)
+        let sdk = try launch(store: store, uploader: uploader, framework: reactNative, hybrid: wrapper,
+                             process: thisProcess)
+
+        let delivered = keptFatalIsSettled(in: store)
+        reportFatal(through: sdk)
+        wait(for: [delivered], timeout: 10)
+
+        XCTAssertEqual(wrapper.handedCrashes.count, 1, "the fatal went through beforeSend")
+        XCTAssertEqual(uploader.crashes.map(errorMessage), [jsMessage])
+    }
+
+    func test_hybrid_aFatalThatNeverComesBack_isNotSent_andIsHandedOverAgainByTheNextLaunch() throws {
+        let store = CrashDeliveryStore.temporary()
+        let uploader = SwitchableUploader()
+        let silent = HybridBeforeSend()
+        let sdk = try launch(store: store, uploader: uploader, framework: reactNative, hybrid: silent,
+                             process: thisProcess)
+
+        let handed = expectation(for: NSPredicate { _, _ in !silent.handedCrashes.isEmpty }, evaluatedWith: nil)
+        reportFatal(through: sdk)
+        wait(for: [handed], timeout: 10)
+
+        XCTAssertTrue(uploader.crashes.isEmpty, "nothing is uploaded that did not come back")
+        XCTAssertNil(try keptFatal(in: store).liveDelivered, "kept, undelivered, for the next launch")
+
+        let next = SwitchableUploader()
+        let wrapper = HybridBeforeSend(answer: HybridBeforeSend.keepingEverything)
+        try launch(store: store, uploader: next, framework: reactNative, hybrid: wrapper)
+        XCTAssertEqual(wrapper.handedCrashes.count, 1, "the next launch hands it over again")
+        XCTAssertEqual(next.crashes.map(errorMessage), [jsMessage])
+        XCTAssertTrue(store.jsFatals().isEmpty)
+    }
+
+    /// The drop is noted in the fatal's file, which stays: the next launch needs it to remove the
+    /// native report the same process left, and then has nothing to hand over.
+    func test_hybrid_aFatalBeforeSendDroppedAtCrashTime_isNeverSent_andItsNativeReportIsStillRemoved() throws {
+        let store = CrashDeliveryStore.temporary()
+        let uploader = SwitchableUploader()
+        let sdk = try launch(store: store, uploader: uploader, framework: reactNative,
+                             hybrid: HybridBeforeSend(answer: HybridBeforeSend.droppingCrashes), process: thisProcess)
+
+        let settled = keptFatalIsSettled(in: store)
+        reportFatal(through: sdk)
+        wait(for: [settled], timeout: 10)
+        XCTAssertTrue(uploader.crashes.isEmpty, "a dropped fatal is not uploaded")
+        let fatal = try keptFatal(in: store)
+
+        try leaveCrash(in: store, data: try reactNativeFatalReportData(sessionId: fatal.session.id,
+                                                                         description: jsFatalDescription))
+        let next = SwitchableUploader()
+        let wrapper = HybridBeforeSend(answer: HybridBeforeSend.keepingEverything)
+        try launch(store: store, uploader: next, framework: reactNative, hybrid: wrapper)
+
+        XCTAssertTrue(wrapper.handedCrashes.isEmpty, "neither the fatal nor its native report is handed over")
+        XCTAssertTrue(next.crashes.isEmpty)
+        XCTAssertTrue(store.copies().isEmpty, "the native report of the fatal's process is removed")
         XCTAssertTrue(store.jsFatals().isEmpty)
     }
 }

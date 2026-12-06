@@ -87,13 +87,29 @@ final class NativeCrashUITests: CrashE2ETestCase {
         XCTAssertTrue(endpoint.crashes.isEmpty)
     }
 
-    func testSignalInAHybridApp_isSentOnce_withoutItsBeforeSend() {
+    func testSignalInAHybridApp_isSentOnce_asItsBeforeSendEditedIt() {
         let hybrid: [String: Any] = ["hybridBeforeSend": true, "hybridEdit": true]
         crash("signal", hybrid)
         relaunch(hybrid)
-        XCTAssertTrue(Self.nullWriteMessages.contains(message(awaitCrashes(1)[0]) ?? ""))
+        let crash = awaitCrashes(1)[0]
+        XCTAssertEqual(exceptionType(crash), "SIGSEGV")
+        XCTAssertEqual(message(crash), "edited in hybrid beforeSend")
         settle()
         XCTAssertEqual(endpoint.crashes.count, 1)
+    }
+
+    /// The last launch's beforeSend keeps every crash: one still stored would be sent by it.
+    func testSignalTheHybridBeforeSendDrops_isDeletedWithoutBeingSent_andNotHandedOverAgain() {
+        let dropping: [String: Any] = ["hybridBeforeSend": true, "hybridDropCrashes": true]
+        crash("signal", dropping)
+        relaunch(dropping)
+        settle()
+        XCTAssertTrue(endpoint.crashes.isEmpty)
+        XCTAssertTrue(storedCrashes().isEmpty)
+
+        relaunch(["hybridBeforeSend": true])
+        settle()
+        XCTAssertTrue(endpoint.crashes.isEmpty)
     }
 
     func testSignal_isFiledUnderTheAppVersionItHappenedIn() {

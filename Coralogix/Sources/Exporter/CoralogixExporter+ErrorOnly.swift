@@ -96,7 +96,7 @@ extension CoralogixExporter {
         }
         let isAwaited = awaitedCopy == .untilTheHangEnds
         guard errorOnlyBuffer.triggerHolding(data, sessionId: route.sessionId, isAwaited: isAwaited) else { return false }
-        if let spanId = route.spanId { handOverLiveDelivery(of: spanId) }
+        if let spanId = route.spanId { settleLiveDelivery(of: spanId) }
         return true
     }
 
@@ -179,6 +179,15 @@ extension CoralogixExporter {
         defer { hybridModesLock.unlock() }
         guard let index = hybridModes.firstIndex(where: { $0.spanId == spanId }) else { return nil }
         return hybridModes.remove(at: index).mode
+    }
+
+    /// Forgets the modes recorded for `spanIds`: events a hybrid `beforeSend` dropped, which are
+    /// never restored.
+    func releaseErrorOnlyModes(of spanIds: Set<String>) {
+        guard !spanIds.isEmpty else { return }
+        hybridModesLock.lock()
+        defer { hybridModesLock.unlock() }
+        hybridModes.removeAll { spanIds.contains($0.spanId) }
     }
 
     /// `event` with its `text.cx_rum.session_context` changed by `change`; unchanged when it has none.

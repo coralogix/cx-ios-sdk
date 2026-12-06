@@ -57,6 +57,8 @@ private final class ScriptedSender: StoredCrashSending {
         completion?(.init(outcome: .notAttempted))
     }
 
+    func isAwaitingHybridBeforeSend(crashId: String) -> Bool { false }
+
     func times(of crashId: String) -> [TimeInterval] {
         sends.filter { $0.crashId == crashId }.map(\.at)
     }

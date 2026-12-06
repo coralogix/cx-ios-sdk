@@ -2,8 +2,8 @@
 //  CrashDeliveryTests.swift
 //
 //  Crash events (`error_context.is_crash`) must survive process death:
-//  - hybrid path: they bypass the beforeSend JS round trip and upload directly,
-//    since the process is usually dying when a crash is exported
+//  - hybrid path, with a wrapper `beforeSend` set: they are handed to it like every other
+//    event, and upload only when it hands them back; a stored crash it drops is finished with
 //  - the exporter confirms each crash upload per correlation id (`didConfirmCrashUpload(id:)`),
 //    which gates purging the pending PLCrashReporter report on next launch
 //  - `CoralogixRum.flush()` force-exports spans still queued in the batch
@@ -31,9 +31,11 @@ final class CrashDeliveryTests: XCTestCase {
     private final class StubUploader: SpanUploading {
         var result: SpanExporterResultCode = .success
         private(set) var uploadedBatches: [[[String: Any]]] = []
+        private(set) var uploadedKinds: [SpanUploadKind] = []
         private static let serverError = SpanUploadResult(disposition: .retryable, httpStatus: 500, retryAfter: nil, countsAsFailedUpload: true)
         func upload(_ spans: [[String: Any]], endPoint: String, kind: SpanUploadKind) -> SpanUploadResult {
             uploadedBatches.append(spans)
+            uploadedKinds.append(kind)
             return result == .success ? .delivered : Self.serverError
         }
         var uploadedEvents: [[String: Any]] { uploadedBatches.flatMap { $0 } }
@@ -41,8 +43,9 @@ final class CrashDeliveryTests: XCTestCase {
 
     /// An error-event `SpanData` that survives the encoding pipeline
     /// (`CxRumBuilder.build()` requires session attributes) and carries the
-    /// `is_crash` flag under test.
-    private func makeErrorSpan(isCrash: Bool, crashEventId: String = "crash-id") -> SpanData {
+    /// `is_crash` flag under test. `crashEventId` nil is a crash with no stored copy: one reported
+    /// live through the hybrid bridge.
+    private func makeErrorSpan(isCrash: Bool, crashEventId: String? = "crash-id") -> SpanData {
         var attributes: [String: AttributeValue] = [
             Keys.eventType.rawValue: AttributeValue(CoralogixEventType.error.rawValue),
             Keys.severity.rawValue: AttributeValue("5"),
@@ -53,7 +56,7 @@ final class CrashDeliveryTests: XCTestCase {
             Keys.errorMessage.rawValue: AttributeValue("crash-delivery-test"),
             Keys.isCrash.rawValue: AttributeValue.bool(isCrash)
         ]
-        if isCrash {
+        if isCrash, let crashEventId {
             attributes[Keys.crashEventId.rawValue] = AttributeValue(crashEventId)
         }
         return SpanData(traceId: TraceId.random(),
@@ -113,14 +116,51 @@ final class CrashDeliveryTests: XCTestCase {
         return CoralogixRum(options: opts, sdkFramework: .reactNative(version: "2.0.0"))
     }
 
-    // MARK: - Hybrid beforeSend bypass
-
-    func test_hybridExport_crashEventBypassesBeforeSend_andUploadsDirectly() throws {
-        var captured: [[String: Any]] = []
-        coralogixRum = makeHybridRum { captured.append(contentsOf: $0) }
+    /// A hybrid app whose wrapper set a `beforeSend`, with what native handed to it and the
+    /// uploader its requests go to.
+    private func startHybrid() throws -> (CoralogixExporter, StubUploader, HandedToBeforeSend) {
+        let handed = HandedToBeforeSend()
+        coralogixRum = makeHybridRum(beforeSend: handed.append)
         let exporter = try XCTUnwrap(coralogixRum.coralogixExporter)
         let uploader = StubUploader()
         exporter.spanUploader = uploader
+        return (exporter, uploader, handed)
+    }
+
+    /// The one crash native handed to the wrapper's `beforeSend`. Other events of the SDK's own
+    /// can reach the callback beside it.
+    private func handedCrash(_ handed: HandedToBeforeSend) throws -> [String: Any] {
+        let crashes = handed.events.filter(isCrashEvent)
+        XCTAssertEqual(crashes.count, 1, "the crash is handed over once")
+        return try XCTUnwrap(crashes.first)
+    }
+
+    /// The event native handed to the wrapper's `beforeSend` for `span`.
+    private func handedEvent(of span: SpanData, in handed: HandedToBeforeSend) throws -> [String: Any] {
+        try XCTUnwrap(handed.events.first { CoralogixExporter.spanId(of: $0) == span.spanId.hexString })
+    }
+
+    /// `event` carrying a label JSON cannot carry, as a Flutter `double.nan` arrives over the bridge.
+    private func withUnserializableLabel(_ event: [String: Any]) throws -> [String: Any] {
+        var text = try XCTUnwrap(event[Keys.text.rawValue] as? [String: Any])
+        var cxRum = try XCTUnwrap(text[Keys.cxRum.rawValue] as? [String: Any])
+        cxRum[Keys.labels.rawValue] = ["ratio": Double.nan]
+        text[Keys.cxRum.rawValue] = cxRum
+        var result = event
+        result[Keys.text.rawValue] = text
+        return result
+    }
+
+    private func remembersMode(of spanId: String, in exporter: CoralogixExporter) -> Bool {
+        exporter.hybridModesLock.lock()
+        defer { exporter.hybridModesLock.unlock() }
+        return exporter.hybridModes.contains { $0.spanId == spanId }
+    }
+
+    // MARK: - Hybrid beforeSend
+
+    func test_hybridExport_storedCrash_goesToBeforeSend_andUploadsOnlyWhenItComesBack() throws {
+        let (exporter, uploader, handed) = try startHybrid()
 
         let result = exporter.export(
             spans: [makeErrorSpan(isCrash: true), makeSamplingSpan(eventType: .networkRequest)],
@@ -129,22 +169,154 @@ final class CrashDeliveryTests: XCTestCase {
         exporter.waitForStoredCrashUploads()
 
         XCTAssertEqual(result, .success)
-        XCTAssertEqual(uploader.uploadedEvents.count, 1,
-                       "the crash event must upload directly, without the JS round trip")
-        XCTAssertTrue(isCrashEvent(try XCTUnwrap(uploader.uploadedEvents.first)))
-        XCTAssertEqual(captured.count, 1,
-                       "the non-crash event must still take the beforeSend path")
-        XCTAssertFalse(isCrashEvent(try XCTUnwrap(captured.first)))
-        XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-id"),
-                      "a successful direct upload must confirm crash delivery")
+        let crash = try handedCrash(handed)
+        XCTAssertTrue(handed.events.contains { !isCrashEvent($0) }, "the event beside it goes to beforeSend as before")
+        XCTAssertTrue(uploader.uploadedEvents.isEmpty, "nothing uploads before beforeSend hands it back")
+        XCTAssertFalse(exporter.didConfirmCrashUpload(id: "crash-id"))
 
-        // The correlation id must NOT reach the wire — it's an internal span
+        exporter.sendBeforeSendData(data: [crash])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertEqual(uploader.uploadedEvents.count, 1)
+        XCTAssertTrue(isCrashEvent(try XCTUnwrap(uploader.uploadedEvents.first)))
+        XCTAssertEqual(uploader.uploadedKinds, [.storedCrash],
+                       "a returned stored crash goes alone, with the stored-crash request settings")
+        XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-id"),
+                      "a delivered crash is confirmed, which is what deletes its file")
+
+        // The correlation id must NOT reach the wire or the callback — it's an internal span
         // attribute used only for confirmation, not mapped into cx_rum.
-        let uploadedDescription = String(describing: uploader.uploadedEvents)
-        XCTAssertFalse(uploadedDescription.contains("crash-id"),
-                       "crash_event_id must not appear in the uploaded payload")
-        XCTAssertFalse(uploadedDescription.contains(Keys.crashEventId.rawValue),
-                       "crash_event_id key must not appear in the uploaded payload")
+        let leftNative = String(describing: uploader.uploadedEvents) + String(describing: handed.events)
+        XCTAssertFalse(leftNative.contains("crash-id"),
+                       "crash_event_id must not appear in what is handed over or uploaded")
+        XCTAssertFalse(leftNative.contains(Keys.crashEventId.rawValue),
+                       "crash_event_id key must not appear in what is handed over or uploaded")
+    }
+
+    /// The return call uploads live events synchronously; a stored crash's request can stay open
+    /// for two minutes and must not hold the wrapper's thread.
+    func test_hybridReturnedCrash_isUploadedOffTheCallersThread() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        let release = DispatchSemaphore(value: 0)
+        exporter.holdStoredCrashUploads(until: release)
+
+        exporter.sendBeforeSendData(data: [try handedCrash(handed)])
+        XCTAssertTrue(uploader.uploadedEvents.isEmpty, "the return call came back before the crash's request ran")
+
+        release.signal()
+        exporter.waitForStoredCrashUploads()
+        XCTAssertEqual(uploader.uploadedEvents.count, 1)
+    }
+
+    func test_hybridExport_crashDroppedByBeforeSend_isFinishedWith_andNothingIsUploaded() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        let crash = try handedCrash(handed)
+        XCTAssertNil(exporter.crashUploadOutcome(id: "crash-id"), "precondition: nothing is settled at hand-over")
+
+        exporter.sendBeforeSendData(data: [try makeBeforeSendDroppedMark(for: crash)])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-id"), .policyDropped,
+                       "a crash the customer dropped is finished with, so its file is deleted")
+        XCTAssertTrue(uploader.uploadedBatches.isEmpty, "a mark is never uploaded, and neither is its crash")
+        XCTAssertFalse(exporter.isAwaitingHybridBeforeSend(crashId: "crash-id"), "the mark used the hand-over up")
+    }
+
+    /// A mark and the event it stands for in one call: the drop wins, whatever their order.
+    func test_hybridExport_aMarkWinsOverItsEventInTheSameCall() throws {
+        for markFirst in [true, false] {
+            let (exporter, uploader, handed) = try startHybrid()
+            _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+            let crash = try handedCrash(handed)
+            let mark = try makeBeforeSendDroppedMark(for: crash)
+            let spanId = try XCTUnwrap(CoralogixExporter.spanId(of: crash))
+            XCTAssertTrue(remembersMode(of: spanId, in: exporter),
+                          "precondition: the mode the crash was handed over with is kept — mark first: \(markFirst)")
+
+            exporter.sendBeforeSendData(data: markFirst ? [mark, crash] : [crash, mark])
+            exporter.waitForStoredCrashUploads()
+
+            XCTAssertTrue(uploader.uploadedBatches.isEmpty, "mark first: \(markFirst)")
+            XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-id"), .policyDropped, "mark first: \(markFirst)")
+            XCTAssertFalse(remembersMode(of: spanId, in: exporter),
+                           "a mark releases the mode kept for its span id — mark first: \(markFirst)")
+            coralogixRum.shutdown()
+        }
+    }
+
+    /// A `beforeSend` can hand back a value JSON cannot carry. Serializing it would raise an
+    /// Objective-C exception and crash the host on every launch that hands the crash over again.
+    func test_hybridReturnedCrash_withAValueJSONCannotCarry_isRejectedWithoutRaising() throws {
+        let (exporter, _, handed) = try startHybrid()
+        exporter.spanUploader = SpanUploader(options: makeSamplingOptions(sampleRate: 100, exclude: []))
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+
+        exporter.sendBeforeSendData(data: [try withUnserializableLabel(try handedCrash(handed))])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-id"), .rejected,
+                       "refused for good, so its file is deleted and it is not handed over again")
+    }
+
+    /// One returned event JSON cannot carry is dropped alone; the rest of its batch still uploads.
+    func test_hybridReturnedBatch_anEventJSONCannotCarry_isDropped_andTheRestUploads() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        let kept = makeErrorSpan(isCrash: false)
+        let broken = makeErrorSpan(isCrash: false)
+        _ = exporter.export(spans: [kept, broken], explicitTimeout: nil)
+
+        exporter.sendBeforeSendData(data: [try handedEvent(of: kept, in: handed),
+                                           try withUnserializableLabel(try handedEvent(of: broken, in: handed))])
+
+        XCTAssertEqual(uploader.uploadedEvents.compactMap(CoralogixExporter.spanId), [kept.spanId.hexString])
+    }
+
+    /// Only the first event to come back for a hand-over is used.
+    func test_hybridExport_aCrashHandedBackTwiceInOneCall_isUploadedOnce() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        let crash = try handedCrash(handed)
+
+        exporter.sendBeforeSendData(data: [crash, crash])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertEqual(uploader.uploadedEvents.count, 1)
+    }
+
+    /// A mark whose span id native never handed a stored crash over with settles nothing, and
+    /// leaves the hand-overs still out as they were.
+    func test_hybridExport_aMarkWithAnUnknownSpanId_deletesNothing() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+
+        exporter.sendBeforeSendData(data: [makeBeforeSendDroppedMark(spanId: SpanId.random().hexString)])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertNil(exporter.crashUploadOutcome(id: "crash-id"), "no stored crash is settled")
+        XCTAssertTrue(uploader.uploadedBatches.isEmpty)
+        XCTAssertTrue(exporter.isAwaitingHybridBeforeSend(crashId: "crash-id"))
+
+        exporter.sendBeforeSendData(data: [try handedCrash(handed)])
+        exporter.waitForStoredCrashUploads()
+        XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-id"), "the crash still out is sent when it comes back")
+    }
+
+    /// A crash reported live through the bridge has no file on disk: it takes the round trip like
+    /// any live event, and uploads with the live batch when it comes back.
+    func test_hybridExport_liveCrashWithoutAStoredCopy_goesToBeforeSend_andUploadsWhenItComesBack() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+
+        let result = exporter.export(spans: [makeErrorSpan(isCrash: true, crashEventId: nil)], explicitTimeout: nil)
+
+        XCTAssertEqual(result, .success)
+        XCTAssertTrue(uploader.uploadedEvents.isEmpty, "a live crash is not uploaded before beforeSend hands it back")
+
+        exporter.sendBeforeSendData(data: [try handedCrash(handed)])
+
+        XCTAssertEqual(uploader.uploadedKinds, [.live])
+        XCTAssertTrue(isCrashEvent(try XCTUnwrap(uploader.uploadedEvents.first)))
     }
 
     func test_hybridExport_nonCrashError_stillTakesBeforeSendPath() throws {
@@ -163,17 +335,17 @@ final class CrashDeliveryTests: XCTestCase {
         XCTAssertFalse(exporter.didConfirmCrashUpload(id: "crash-id"))
     }
 
-    func test_hybridExport_failedCrashUpload_isNotConfirmed() throws {
-        coralogixRum = makeHybridRum { _ in }
-        let exporter = try XCTUnwrap(coralogixRum.coralogixExporter)
-        let uploader = StubUploader()
+    func test_hybridExport_returnedCrashWhoseUploadFails_isNotConfirmed() throws {
+        let (exporter, uploader, handed) = try startHybrid()
         uploader.result = .failure
-        exporter.spanUploader = uploader
 
         _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        exporter.sendBeforeSendData(data: [try handedCrash(handed)])
         exporter.waitForStoredCrashUploads()
 
         XCTAssertEqual(uploader.uploadedEvents.count, 1, "the upload must have been attempted, or this proves nothing")
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-id"), .failed(counted: true),
+                       "the failed upload is answered in full, so the scheduler can retry it")
         XCTAssertFalse(exporter.didConfirmCrashUpload(id: "crash-id"),
                        "a failed upload must keep the purge gate closed so the pending report is retried")
     }
@@ -350,6 +522,35 @@ final class CrashDeliveryTests: XCTestCase {
         XCTAssertTrue(leaked.isEmpty, "the old batch processor exported a span it held at shutdown")
     }
 
+    /// A stored crash handed to the wrapper by an instance that then shut down is handed over again
+    /// by the next instance's own pass. Whichever answer comes back first, the crash goes out once,
+    /// as a stored crash.
+    func test_shutdownThenReinit_aStoredCrashTheOldInstanceHandedOver_isSentOnce() throws {
+        for oldAnswerFirst in [true, false] {
+            let oldHanded = HandedToBeforeSend()
+            let old = makeHybridRum(beforeSend: oldHanded.append)
+            let oldExporter = try XCTUnwrap(old.coralogixExporter)
+            oldExporter.spanUploader = StubUploader()
+            _ = oldExporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+            let answerToOld = try handedCrash(oldHanded)
+            old.shutdown()
+
+            let (exporter, uploader, handed) = try startHybrid()
+            _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+            let answerToNew = try handedCrash(handed)
+
+            for answer in oldAnswerFirst ? [answerToOld, answerToNew] : [answerToNew, answerToOld] {
+                exporter.sendBeforeSendData(data: [answer])
+            }
+            exporter.waitForStoredCrashUploads()
+
+            XCTAssertEqual(uploader.uploadedEvents.count, 1, "old answer first: \(oldAnswerFirst)")
+            XCTAssertEqual(uploader.uploadedKinds, [.storedCrash], "old answer first: \(oldAnswerFirst)")
+            XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-id"), "old answer first: \(oldAnswerFirst)")
+            coralogixRum.shutdown()
+        }
+    }
+
     /// An export already on the network when the host calls `shutdown()` is not waited for past
     /// the bound, as Android caps its own shutdown at 5 s.
     func test_shutdown_waitsAtMostTheBound_forAnExportAlreadyOnTheNetwork() throws {
@@ -448,6 +649,22 @@ final class CrashDeliveryTests: XCTestCase {
                       "a live crash report must capture the screen it crashed on")
     }
 
+}
+
+/// Thread-safe collector of the encoded events a hybrid `beforeSendCallBack` receives.
+private final class HandedToBeforeSend {
+    private let lock = NSLock()
+    private var collected: [[String: Any]] = []
+
+    var events: [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        return collected
+    }
+
+    func append(_ batch: [[String: Any]]) {
+        lock.lock(); defer { lock.unlock() }
+        collected.append(contentsOf: batch)
+    }
 }
 
 /// A live upload that stays on the network until released.

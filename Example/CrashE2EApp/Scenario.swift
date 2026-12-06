@@ -32,6 +32,9 @@ struct Scenario: Codable {
     var hybridBeforeSend: Bool = false
     /// The hybrid beforeSend replaces every error message it sees with `hybridEditedMessage`.
     var hybridEdit: Bool = false
+    /// The hybrid beforeSend drops every crash it is handed, which the wrapper reports back as a
+    /// marked item in the crash's place.
+    var hybridDropCrashes: Bool = false
     var globalSpan: Bool = false
     /// Session replay is set up with the SDK and records from the first screen.
     var sessionReplay: Bool = false
@@ -87,6 +90,7 @@ struct Scenario: Codable {
         tracesExporter = try c.decodeIfPresent(Bool.self, forKey: .tracesExporter) ?? tracesExporter
         hybridBeforeSend = try c.decodeIfPresent(Bool.self, forKey: .hybridBeforeSend) ?? hybridBeforeSend
         hybridEdit = try c.decodeIfPresent(Bool.self, forKey: .hybridEdit) ?? hybridEdit
+        hybridDropCrashes = try c.decodeIfPresent(Bool.self, forKey: .hybridDropCrashes) ?? hybridDropCrashes
         globalSpan = try c.decodeIfPresent(Bool.self, forKey: .globalSpan) ?? globalSpan
         sessionReplay = try c.decodeIfPresent(Bool.self, forKey: .sessionReplay) ?? sessionReplay
         hooks = try c.decodeIfPresent([String].self, forKey: .hooks) ?? hooks

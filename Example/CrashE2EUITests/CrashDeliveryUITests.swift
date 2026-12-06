@@ -28,6 +28,19 @@ final class CrashDeliveryUITests: CrashE2ETestCase {
         XCTAssertEqual(endpoint.crashes.count, 1, "a hybrid crash keeps nothing on disk")
     }
 
+    /// The error reported after the crash takes the same round trip, so by the time it arrives
+    /// the crash's answer is in.
+    func testHybridCrashTheHybridBeforeSendDrops_isNotSent() {
+        let dropping: [String: Any] = ["hybridBeforeSend": true, "hybridDropCrashes": true]
+        launch(dropping.merging(["hooks": ["reset"], "actions": ["hybridCrash", "error:a live error"]]) { $1 })
+        XCTAssertTrue(waitFor { self.endpoint.events.contains { self.message($0) == "a live error" } },
+                      "control: the round trip hands back what it keeps")
+        XCTAssertTrue(endpoint.crashes.isEmpty)
+        relaunch(dropping)
+        settle()
+        XCTAssertTrue(endpoint.crashes.isEmpty, "a hybrid crash keeps nothing on disk")
+    }
+
     func testCrash_isSentOnceByTheNextLaunch_inARequestOfItsOwn() {
         crash("exception", before: ["error:a live error"])
         relaunch(["actions": ["error:another live error"]])

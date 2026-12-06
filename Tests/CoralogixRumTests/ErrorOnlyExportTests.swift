@@ -545,6 +545,115 @@ final class ErrorOnlyExportTests: XCTestCase {
         XCTAssertNotNil(payload(uploader, message: "full"), "Its mode is known from when it was handed out.")
     }
 
+    // MARK: - Hybrid: stored crashes and the app-backgrounded event
+
+    /// A stored crash of session "a", which held one event, handed to the wrapper's `beforeSend`.
+    private func handStoredCrashToJS() throws -> (CoralogixExporter, CapturingSpanUploader, crash: [String: Any]) {
+        let (exporter, uploader, js) = try startHybrid(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
+        try leaveHeldEvents(["held-a"], of: "a")
+        exporter.awaitStoredCrashes(["crash-a": "a"])
+        exporter.recoverErrorOnlyLeftovers(crashedSessionIds: ["a"])
+        exporter.releaseErrorOnlyDrains()   // the launch's crash pass is over
+
+        _ = exporter.export(spans: [makeCrashSpan(sessionId: "a", crashId: "crash-a")], explicitTimeout: nil)
+        let handed = js.events.filter { message(cxRum($0)) == "the-crash" }
+        XCTAssertEqual(handed.count, 1, "Precondition: the crash was handed to JS.")
+        return (exporter, uploader, try XCTUnwrap(handed.first))
+    }
+
+    private func waitForCrashAndDrain(_ exporter: CoralogixExporter) {
+        exporter.waitForStoredCrashUploads()
+        exporter.errorOnlyDrain.waitUntilSettled()
+    }
+
+    /// A stored crash is of an earlier launch's session, whose events this launch's routing drops.
+    /// Handed back, it is sent as a stored crash, in the mode it was handed over with, and is its
+    /// session's error only from then on.
+    func testHybrid_aReturnedStoredCrashOfAnEarlierLaunchsSession_isSent_thenWhatItsSessionHeld() throws {
+        let (exporter, uploader, crash) = try handStoredCrashToJS()
+        waitForCrashAndDrain(exporter)
+        XCTAssertTrue(uploader.uploadedSpans.isEmpty, "Nothing is sent while the crash is with beforeSend.")
+        XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("a"), "A crash still out is not yet its session's error.")
+
+        exporter.sendBeforeSendData(data: forging([crash], onlyWithErrorMode: false))
+        waitForCrashAndDrain(exporter)
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-a"), .delivered)
+        XCTAssertEqual(uploader.cxRumPayloads().map(message), ["the-crash", "held-a"], "The crash first, then the drain.")
+        let sent = try XCTUnwrap(uploader.cxRumPayloads().first)
+        XCTAssertEqual(session(sent)[Keys.onlyWithErrorMode.rawValue] as? Bool, true,
+                       "The mode it was handed over with is put back.")
+        XCTAssertEqual(session(sent)[Keys.hasError.rawValue] as? Bool, true)
+    }
+
+    /// A crash the customer dropped is finished with, and never was its session's error.
+    func testHybrid_aStoredCrashBeforeSendDropped_isNotItsSessionsError() throws {
+        let (exporter, uploader, crash) = try handStoredCrashToJS()
+
+        exporter.sendBeforeSendData(data: [try makeBeforeSendDroppedMark(for: crash)])
+        waitForCrashAndDrain(exporter)
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-a"), .policyDropped, "Finished with: its file is deleted.")
+        XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("a"))
+        XCTAssertTrue(uploader.uploadedSpans.isEmpty, "Neither the crash nor what its session held is sent.")
+        XCTAssertNotNil(exporter.errorOnlyBuffer.metadata(of: "a"), "Its buffer is left as it was.")
+    }
+
+    /// Whether the crash still is an error is decided on what came back, as after the native `beforeSend`.
+    func testHybrid_aStoredCrashBeforeSendDemoted_isNotSent_andIsFinishedWith() throws {
+        let (exporter, uploader, crash) = try handStoredCrashToJS()
+        var demoted = cxRum(crash)
+        var eventContext = try XCTUnwrap(demoted[Keys.eventContext.rawValue] as? [String: Any])
+        eventContext[Keys.severity.rawValue] = CoralogixLogSeverity.info.rawValue
+        demoted[Keys.eventContext.rawValue] = eventContext
+
+        exporter.sendBeforeSendData(data: [crash.merging([Keys.text.rawValue: [Keys.cxRum.rawValue: demoted]]) { _, edited in edited }])
+        waitForCrashAndDrain(exporter)
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-a"), .policyDropped)
+        XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("a"))
+        XCTAssertTrue(uploader.uploadedSpans.isEmpty, "A session without an error sends nothing.")
+    }
+
+    /// Routed under another session id, the crash would be that session's error. It is not sent,
+    /// and its file is kept: a later launch hands it over again.
+    func testHybrid_aStoredCrashHandedBackUnderAnotherSession_isNotSent_andIsKept() throws {
+        let (exporter, uploader, crash) = try handStoredCrashToJS()
+
+        exporter.sendBeforeSendData(data: forging([crash], onlyWithErrorMode: true, sessionId: "b"))
+        waitForCrashAndDrain(exporter)
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-a"), .notAttempted, "Answered, and not finished with.")
+        XCTAssertTrue(uploader.uploadedSpans.isEmpty)
+        XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("a"))
+        XCTAssertFalse(exporter.errorOnlyBuffer.isTriggered("b"))
+    }
+
+    /// The app-backgrounded event reaches its session's buffer when it comes back, not inside
+    /// `export`, and is sent with the session's error.
+    func testHybrid_theBackgroundEventBeforeTheSessionsError_isHeldWhenItComesBack_andSentWithTheError() throws {
+        let (exporter, uploader, js) = try startHybrid(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
+        exporter.releaseErrorOnlyDrains()
+        let sessionId = try XCTUnwrap(exporter.getSessionManager().currentSessionId)
+        let backgrounded = exporter.getSessionManager().sessionSpanAttributes()
+            + [(key: Keys.type.rawValue, value: Keys.appDidEnterBackgroundNotification.rawValue)]
+
+        export(exporter, .lifeCycle, message: "background", stamp: backgrounded)
+        let handed = js.events.filter { message(cxRum($0)) == "background" }
+        XCTAssertEqual(handed.count, 1, "Precondition: the background event was handed to JS.")
+        XCTAssertNil(exporter.errorOnlyBuffer.metadata(of: sessionId), "Nothing is held before it comes back.")
+
+        exporter.sendBeforeSendData(data: handed)
+        XCTAssertNotNil(exporter.errorOnlyBuffer.metadata(of: sessionId), "Held once it came back.")
+        XCTAssertTrue(uploader.uploadedSpans.isEmpty, "Its session has had no error.")
+
+        export(exporter, .error, severity: .error, message: "the-error")
+        exporter.sendBeforeSendData(data: js.events.filter { message(cxRum($0)) == "the-error" })
+        exporter.errorOnlyDrain.waitUntilSettled()
+
+        XCTAssertEqual(payloads(uploader, withMessages: ["background", "the-error"]).map(message), ["background", "the-error"])
+    }
+
     // MARK: - Crash on the next launch
 
     func testRecoveredCrash_sendsTheCrash_thenWhatItsSessionHeld() throws {

@@ -222,7 +222,8 @@ final class CrashDeliveryStore {
         }
     }
 
-    /// Notes that the kept fatal `crashId` was delivered by its live send, if it is still there.
+    /// Notes that the kept fatal `crashId` was settled by its live send, delivered or dropped by the
+    /// wrapper's `beforeSend`, if it is still there.
     func markJsFatalDelivered(crashId: String) {
         Self.lock.lock()
         defer { Self.lock.unlock() }

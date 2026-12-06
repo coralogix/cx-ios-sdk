@@ -50,6 +50,8 @@ protocol StoredCrashSending: AnyObject {
                          completion: @escaping (CrashUploadAnswer) -> Void)
     /// Cancels the send in flight; it answers `notAttempted`.
     func cancelStoredCrashSend()
+    /// Whether the crash was handed to a hybrid `beforeSend` that has not handed it back.
+    func isAwaitingHybridBeforeSend(crashId: String) -> Bool
 }
 
 /// Sends the stored crashes of earlier launches, one at a time, the way the Android SDK does.
@@ -239,7 +241,11 @@ final class CrashDeliveryScheduler {
         defer { inFlight.leave() }
 
         guard let answer = answer else {
-            Log.w("[CrashDelivery] no answer for crash \(item.crashId) within \(Int(Self.answerTimeout)) s — kept for a later launch")
+            if sender?.isAwaitingHybridBeforeSend(crashId: item.crashId) == true {
+                Log.e("[CrashDelivery] crash \(item.crashId) did not come back from the hybrid beforeSend within \(Int(Self.answerTimeout)) s — kept for a later launch")
+            } else {
+                Log.w("[CrashDelivery] no answer for crash \(item.crashId) within \(Int(Self.answerTimeout)) s — kept for a later launch")
+            }
             end(pass)
             return
         }
