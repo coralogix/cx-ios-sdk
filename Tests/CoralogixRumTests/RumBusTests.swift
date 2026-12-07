@@ -648,6 +648,25 @@ final class RumBusTests: XCTestCase {
         Self.assertSessionChanged(rec.messages.first, sm: sm2, kept: true, idle: false)
     }
 
+    /// A replay message goes to the RUM handler installed when replay published it, not to one a
+    /// re-init installed while the message waited on the bus queue.
+    func testReplayMessage_reachesTheHandlerInstalledWhenItWasPublished() {
+        let gate = DispatchSemaphore(value: 0)
+        let blocker = CoralogixRum.subscribe { _ in gate.wait() }
+        let old = Flag(), new = Flag()
+        RumBus.shared.rumPublish(.flushing(fatal: false)) // holds the bus queue until the gate opens
+        RumBus.shared.setRumHandler { _ in old.set() }
+        RumBus.shared.publish(.recordingStarted(sessionId: "S"))
+        RumBus.shared.setRumHandler { _ in new.set() }
+        gate.signal()
+        RumBus.shared.drain()
+        blocker.cancel()
+        RumBus.shared.setRumHandler(nil)
+
+        XCTAssertTrue(old.value)
+        XCTAssertFalse(new.value)
+    }
+
     /// RED-now (compile; the non-vacuous half: the newest instance does publish). The live instance is
     /// the most recently initialized one; an older instance that was never shut down publishes nothing.
     /// This is also what isolates these tests from instances other test classes leave running: `setUp`'s

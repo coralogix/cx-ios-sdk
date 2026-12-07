@@ -121,14 +121,24 @@ final class SessionSnapshotStore {
         writeOwnFileLocked()
     }
 
-    /// A replay confirmed for `sessionId`, one of this launch's last two sessions, after its record was written.
+    /// A replay confirmed for `sessionId`, this launch's or an earlier one's, after its record was written.
     func markRecorded(_ sessionId: String) {
         lock.lock()
         defer { lock.unlock() }
-        for slot in [\SessionSnapshotStore.latestRecord, \SessionSnapshotStore.previousRecord]
-        where self[keyPath: slot]?.sessionId == sessionId && self[keyPath: slot]?.hasRecording == false {
-            self[keyPath: slot]?.hasRecording = true
-            writeOwnFileLocked()
+        func mark(_ record: inout SessionSnapshotRecord?) -> Bool {
+            guard record?.sessionId == sessionId, record?.hasRecording == false else { return false }
+            record?.hasRecording = true
+            return true
+        }
+        let latestMarked = mark(&latestRecord), previousMarked = mark(&previousRecord)
+        if latestMarked || previousMarked { writeOwnFileLocked() }
+        for id in Array(earlierRecords.keys) where id != launchId {
+            let latestMarked = mark(&earlierRecords[id]), previousMarked = mark(&earlierPreviousRecords[id])
+            // That launch's crash can be exported on a later launch still, so its file keeps the mark;
+            // a file recovery already deleted stays deleted.
+            guard latestMarked || previousMarked, let latest = earlierRecords[id],
+                  FileManager.default.fileExists(atPath: fileURL(of: id).path) else { continue }
+            write(LaunchFile(latest: latest, previous: earlierPreviousRecords[id]), launchId: id)
         }
     }
 

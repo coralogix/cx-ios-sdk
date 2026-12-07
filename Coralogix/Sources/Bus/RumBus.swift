@@ -80,14 +80,14 @@ import Foundation
         subs.removeAll { $0 === sub }
     }
 
-    /// Replay talks to RUM; never waits. RUM's handler, if one is installed, runs later on the bus queue.
+    /// Replay talks to RUM; never waits. The handler installed now, if any, runs later on the bus queue,
+    /// so a message published before a shutdown never reaches the SDK initialized after it.
     internal func publish(_ message: ReplayToRum) {
-        queue.async { [self] in
-            lock.lock()
-            let handler = rumHandler
-            lock.unlock()
-            handler?(message)
-        }
+        lock.lock()
+        let handler = rumHandler
+        lock.unlock()
+        guard let handler else { return }
+        queue.async { handler(message) }
     }
 
     /// RUM installs (or removes, with nil) its receiver for replay to RUM messages.

@@ -79,6 +79,36 @@ final class SessionSnapshotStoreTests: XCTestCase {
         XCTAssertEqual(later.record(for: "B")?.hasRecording, false, "B was never marked")
     }
 
+    /// Replay can confirm an earlier launch's session after a relaunch; that launch's crash may be
+    /// exported only on a later launch still, so its file keeps the mark too.
+    func test_aMarkOnAnEarlierLaunchesSession_reachesALaterLaunch() {
+        let directory = SessionSnapshotStore.temporaryDirectory()
+        let crashed = SessionSnapshotStore.temporary(directory: directory, launchId: "crashed")
+        crashed.persist(record("A"))
+        crashed.persist(record("B"))
+
+        let relaunch = SessionSnapshotStore.temporary(directory: directory, launchId: "relaunch")
+        relaunch.markRecorded("A")
+        relaunch.markRecorded("B")
+
+        XCTAssertEqual(relaunch.earlierLaunchRecord(for: "A")?.hasRecording, true, "this launch")
+        let later = SessionSnapshotStore.temporary(directory: directory, launchId: "later")
+        XCTAssertEqual(later.earlierLaunchRecord(for: "A")?.hasRecording, true, "the earlier launch's previous session")
+        XCTAssertEqual(later.earlierLaunchRecord(for: "B")?.hasRecording, true, "the earlier launch's latest session")
+    }
+
+    /// A launch whose file recovery already deleted stays deleted when one of its sessions is marked.
+    func test_aMarkOnADiscardedLaunchesSession_doesNotWriteItsFileAgain() {
+        let directory = SessionSnapshotStore.temporaryDirectory()
+        SessionSnapshotStore.temporary(directory: directory, launchId: "crashed").persist(record("A"))
+        let relaunch = SessionSnapshotStore.temporary(directory: directory, launchId: "relaunch")
+        relaunch.discardEarlierLaunch(of: "A")
+
+        relaunch.markRecorded("A")
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("crashed.json").path))
+    }
+
     /// A recovered crash is exported after init, and this launch's own first snapshot can be
     /// exported before it — that write must not take the crashed session's record away.
     func test_previousLaunchRecord_survivesThisLaunchsFirstSnapshot() {
