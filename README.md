@@ -470,6 +470,8 @@ Session replay's pixel policy (`maskText`, `maskAllImages`) deliberately does **
 
 The flag is always present. `false` also covers "could not resolve" — a hybrid payload with no coordinates (React Native scroll/swipe), or no view hierarchy to walk (off the main thread, or no active foreground scene) — so it under-reports rather than over-reports when the SDK has no answer. Resolving it does **not** require session replay to be running.
 
+On tvOS, `beforeSend` sees `is_masked_element` the same way, but the field is not sent: tvOS interaction events carry only `event_name`, `target_element`, `element_id`, `target_element_inner_text` and `attributes`.
+
 Drop masked interaction events entirely:
 ```swift
 beforeSend: { cxRum in

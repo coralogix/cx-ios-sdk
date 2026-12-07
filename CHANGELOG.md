@@ -8,10 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
-## [2.26.4] - 2026-12-04
+## [2.26.4] - 2026-12-07
 
 ### Fixed
 - In React Native and Flutter apps that set a JavaScript or Dart `beforeSend`, crashes and the life-cycle event sent when the app moves to the background now pass through it, so it can edit or drop them. The background event can be missing when the app is closed right after it moves to the background.
+- tvOS: `beforeSend` now sees `interaction_context.is_masked_element`, so rules that drop or edit masked interactions work on Apple TV.
 
 ## [2.26.3] - 2026-12-02
 
