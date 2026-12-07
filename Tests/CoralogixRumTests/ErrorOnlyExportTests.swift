@@ -224,7 +224,7 @@ final class ErrorOnlyExportTests: XCTestCase {
     /// A React Native fatal its beforeSend lowered below an error is held with its session, like
     /// any event: its waiter is answered as delivered, since the buffer now carries it, so a later
     /// launch does not hold its stored copy a second time.
-    func testAReactNativeFatalLoweredBelowAnError_isHeld_andItsWaiterAnsweredDelivered() throws {
+    func testAReactNativeFatalLoweredBelowAnError_isHeldAsDelivered() throws {
         let (exporter, uploader) = try startRecordingRequests()
         let answers = DeliveryAnswers()
 
@@ -623,7 +623,7 @@ final class ErrorOnlyExportTests: XCTestCase {
     /// Whether the crash still is an error is decided on what came back, as after the native
     /// `beforeSend`. One that no longer is waits with what its session held, behind it, and goes
     /// with them once a later crash is the session's error.
-    func testHybrid_aStoredCrashBeforeSendDemoted_isHeldWithItsSession_andSentWithItsError() throws {
+    func testHybrid_aStoredCrashBeforeSendDemoted_waitsForItsSessionsError() throws {
         let (exporter, uploader, js) = try startHybrid(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
         try recoverSessionA(exporter, crashIds: ["crash-1", "crash-2"])
         _ = exporter.export(spans: [makeCrashSpan(sessionId: "a", crashId: "crash-1", message: "demoted")], explicitTimeout: nil)

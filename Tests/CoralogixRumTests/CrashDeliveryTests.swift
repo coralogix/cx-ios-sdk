@@ -347,7 +347,7 @@ final class CrashDeliveryTests: XCTestCase {
 
     /// A numeric 1 is not a mark, and without an event type the item is no event either: it is
     /// dropped, and the crash it names stays out as if it never came back.
-    func test_hybridExport_aMarkOfNumericOne_isNotAMark_andTheCrashStaysOut() throws {
+    func test_hybridExport_aMarkOfNumericOne_leavesTheCrashOut() throws {
         let (exporter, uploader, handed) = try startHybrid()
         _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
         let crash = try handedCrash(handed)
