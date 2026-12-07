@@ -184,13 +184,20 @@ extension CoralogixExporter {
     /// `event` with its `text.cx_rum.session_context` changed by `change`; unchanged when it has none.
     static func updatingSessionContext(of event: [String: Any],
                                        _ change: (inout [String: Any]) -> Void) -> [String: Any] {
+        updatingContext(.sessionContext, of: event, change)
+    }
+
+    /// `event` with its `text.cx_rum.<context>` changed by `change`; unchanged when it has none.
+    static func updatingContext(_ context: Keys,
+                                of event: [String: Any],
+                                _ change: (inout [String: Any]) -> Void) -> [String: Any] {
         guard var text = event[Keys.text.rawValue] as? [String: Any],
               var cxRum = text[Keys.cxRum.rawValue] as? [String: Any],
-              var session = cxRum[Keys.sessionContext.rawValue] as? [String: Any] else {
+              var value = cxRum[context.rawValue] as? [String: Any] else {
             return event
         }
-        change(&session)
-        cxRum[Keys.sessionContext.rawValue] = session
+        change(&value)
+        cxRum[context.rawValue] = value
         text[Keys.cxRum.rawValue] = cxRum
         var result = event
         result[Keys.text.rawValue] = text
@@ -237,7 +244,7 @@ extension CoralogixExporter {
     /// One request of held events, through the stored-crash request settings: a slow network
     /// should not lose a request that will not come again this launch.
     func uploadHeld(_ events: [[String: Any]]) -> SpanUploadResult {
-        isRetired ? .notAttempted : spanUploader.upload(events, endPoint: endPoint, kind: .storedCrash)
+        isRetired ? .notAttempted : spanUploader.upload(shapedForUpload(events), endPoint: endPoint, kind: .storedCrash)
     }
 
     // MARK: - tracesExporter

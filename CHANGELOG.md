@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.26.4] - 2026-12-07
+
+### Fixed
+- tvOS: `beforeSend` now sees `interaction_context.is_masked_element`, so rules that drop or edit masked interactions work on Apple TV.
+
 ## [2.26.3] - 2026-12-02
 
 ### Fixed
