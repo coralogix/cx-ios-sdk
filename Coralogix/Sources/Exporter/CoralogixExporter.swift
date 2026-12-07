@@ -59,6 +59,15 @@ public class CoralogixExporter: SpanExporter {
         set { spanUploaderLock.lock(); defer { spanUploaderLock.unlock() }; _spanUploader = newValue }
     }
 
+    /// The OS events are shaped for on upload (`shapedForUpload`). Replaced only by tests, so the
+    /// tvOS shape can be checked on iOS.
+    private var _os = Global.getOs()
+    private let osLock = NSLock()
+    var os: String {
+        get { osLock.lock(); defer { osLock.unlock() }; return _os }
+        set { osLock.lock(); defer { osLock.unlock() }; _os = newValue }
+    }
+
     private let spanProcessingQueue = DispatchQueue(label: Keys.queueSpanProcessingQueue.rawValue)
     // A stored crash's request can stay open for two minutes. Sending it here keeps the
     // caller of `export` (the batch worker, and every flush queued behind it) free; serial so
@@ -222,9 +231,19 @@ public class CoralogixExporter: SpanExporter {
         guard !events.isEmpty else { return .delivered }
         // Re-checked here: an export can pass the entry check just before shutdown retires this
         // exporter, and a later init reopens the process-wide gate the uploader checks.
-        let result = isRetired ? .notAttempted : spanUploader.upload(events, endPoint: self.endPoint)
+        let result = isRetired ? .notAttempted : spanUploader.upload(shapedForUpload(events), endPoint: self.endPoint)
         resolveLiveDeliveries(of: events, result: result)
         return result
+    }
+
+    /// Encoded events as the platform's schema accepts them. On tvOS `interaction_context` is
+    /// trimmed here rather than when it is built, so `beforeSend` still sees
+    /// `is_masked_element`; it also removes any undeclared field a callback added.
+    func shapedForUpload(_ events: [[String: Any]]) -> [[String: Any]] {
+        guard CxRumPayloadBuilder.isTv(os: os) else { return events }
+        return events.map { event in
+            Self.updatingContext(.interactionContext, of: event) { $0 = CxRumPayloadBuilder.tvInteractionFields(of: $0) }
+        }
     }
 
     private func recordCrashOutcome(_ answer: CrashUploadAnswer, ids: Set<String>) {

@@ -688,7 +688,9 @@ class CxRumBuilderTests: XCTestCase {
         XCTAssertEqual(iosDevice[Keys.userAgent.rawValue] as? String, cxRum.deviceContext.userAgent)
     }
 
-    func test_payload_interaction_onTvOS_keepsOnlyTvSchemaFields() throws {
+    /// The payload `beforeSend` sees is complete on tvOS too; the `tv` shape is applied on
+    /// upload (`TvInteractionShapeTests`).
+    func test_payload_interaction_onTvOS_keepsEveryFieldForBeforeSend_uploadKeepsOnlyTvSchemaFields() throws {
         let tapObject: [String: Any] = [
             Keys.eventName.rawValue: "scroll",
             Keys.targetElement.rawValue: "UICollectionView",
@@ -703,10 +705,14 @@ class CxRumBuilderTests: XCTestCase {
 
         var tvBuilder = CxRumPayloadBuilder(rum: cxRum, viewManager: mockViewManager, os: "tvos")
         let tv = try XCTUnwrap(tvBuilder.build()[Keys.interactionContext.rawValue] as? [String: Any])
-        XCTAssertEqual(Set(tv.keys), [Keys.eventName.rawValue, Keys.targetElement.rawValue,
-                                      Keys.elementId.rawValue])
-        XCTAssertEqual(tv[Keys.eventName.rawValue] as? String, "scroll")
-        XCTAssertEqual(tv[Keys.elementId.rawValue] as? String, "rail")
+        XCTAssertEqual(tv[Keys.isMaskedElement.rawValue] as? Bool, true)
+        XCTAssertEqual(tv[Keys.scrollDirection.rawValue] as? String, "down")
+
+        let sent = CxRumPayloadBuilder.tvInteractionFields(of: tv)
+        XCTAssertEqual(Set(sent.keys), [Keys.eventName.rawValue, Keys.targetElement.rawValue,
+                                        Keys.elementId.rawValue])
+        XCTAssertEqual(sent[Keys.eventName.rawValue] as? String, "scroll")
+        XCTAssertEqual(sent[Keys.elementId.rawValue] as? String, "rail")
 
         var iosBuilder = CxRumPayloadBuilder(rum: cxRum, viewManager: mockViewManager, os: "ios")
         let ios = try XCTUnwrap(iosBuilder.build()[Keys.interactionContext.rawValue] as? [String: Any])
