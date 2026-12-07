@@ -10,7 +10,7 @@ omitted; the focus here is user-facing behavior changes.
 
 ## [2.26.4] - 2026-12-04
 
-### Changed
+### Fixed
 - In React Native and Flutter apps that set a JavaScript or Dart `beforeSend`, crashes and the life-cycle event sent when the app moves to the background now pass through it, so it can edit or drop them. The background event can be missing when the app is closed right after it moves to the background.
 
 ## [2.26.3] - 2026-12-02

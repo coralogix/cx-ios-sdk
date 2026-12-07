@@ -20,6 +20,12 @@ final class CrashDeliveryTests: XCTestCase {
 
     private var coralogixRum: CoralogixRum!
 
+    // Each SDK these tests start runs the crash pass over the shared store: a crash an earlier
+    // test or run left there would be handed over beside the one under test.
+    override func setUpWithError() throws {
+        try? FileManager.default.removeItem(at: CrashDeliveryStore.defaultFolder)
+    }
+
     override func tearDownWithError() throws {
         coralogixRum?.shutdown()
         coralogixRum = nil
@@ -110,17 +116,18 @@ final class CrashDeliveryTests: XCTestCase {
         return errorContext?[Keys.isCrash.rawValue] as? Bool ?? false
     }
 
-    private func makeHybridRum(beforeSend: @escaping ([[String: Any]]) -> Void) -> CoralogixRum {
-        var opts = makeSamplingOptions(sampleRate: 100, exclude: [])
+    private func makeHybridRum(beforeSend: @escaping ([[String: Any]]) -> Void,
+                               tracesExporter: TracesExporterCallback? = nil) -> CoralogixRum {
+        var opts = makeSamplingOptions(sampleRate: 100, exclude: [], tracesExporter: tracesExporter)
         opts.beforeSendCallBack = beforeSend
         return CoralogixRum(options: opts, sdkFramework: .reactNative(version: "2.0.0"))
     }
 
     /// A hybrid app whose wrapper set a `beforeSend`, with what native handed to it and the
     /// uploader its requests go to.
-    private func startHybrid() throws -> (CoralogixExporter, StubUploader, HandedToBeforeSend) {
+    private func startHybrid(tracesExporter: TracesExporterCallback? = nil) throws -> (CoralogixExporter, StubUploader, HandedToBeforeSend) {
         let handed = HandedToBeforeSend()
-        coralogixRum = makeHybridRum(beforeSend: handed.append)
+        coralogixRum = makeHybridRum(beforeSend: handed.append, tracesExporter: tracesExporter)
         let exporter = try XCTUnwrap(coralogixRum.coralogixExporter)
         let uploader = StubUploader()
         exporter.spanUploader = uploader
@@ -312,6 +319,105 @@ final class CrashDeliveryTests: XCTestCase {
         let uploaded = try XCTUnwrap(uploader.uploadedEvents.first)
         XCTAssertEqual(CoralogixExporter.spanId(of: uploaded), kept.spanId.hexString)
         XCTAssertEqual(Set(uploaded.keys), Set(event.keys).subtracting([Keys.beforeSendDropped.rawValue]))
+    }
+
+    /// A mark for `spanId` whose `beforeSendDropped` is the JSON literal `value`, decoded the way a
+    /// JavaScript or Dart value arrives: `true` as a `CFBoolean`, `1` as an `NSNumber` that also
+    /// reads as `true`.
+    private func markFromBridge(_ value: String, spanId: String) throws -> [String: Any] {
+        let json = """
+            {"\(Keys.beforeSendDropped.rawValue)": \(value),
+             "\(Keys.text.rawValue)": {"\(Keys.cxRum.rawValue)": {"\(Keys.spanId.rawValue)": "\(spanId)"}}}
+            """
+        let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        return try XCTUnwrap(object as? [String: Any])
+    }
+
+    func test_hybridExport_aMarkDecodedFromJSONTrue_dropsTheCrash() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        let spanId = try XCTUnwrap(CoralogixExporter.spanId(of: try handedCrash(handed)))
+
+        exporter.sendBeforeSendData(data: [try markFromBridge("true", spanId: spanId)])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertEqual(exporter.crashUploadOutcome(id: "crash-id"), .policyDropped)
+        XCTAssertTrue(uploader.uploadedBatches.isEmpty)
+    }
+
+    /// A numeric 1 is not a mark, and without an event type the item is no event either: it is
+    /// dropped, and the crash it names stays out as if it never came back.
+    func test_hybridExport_aMarkOfNumericOne_isNotAMark_andTheCrashStaysOut() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        let crash = try handedCrash(handed)
+        let spanId = try XCTUnwrap(CoralogixExporter.spanId(of: crash))
+
+        exporter.sendBeforeSendData(data: [try markFromBridge("1", spanId: spanId)])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertNil(exporter.crashUploadOutcome(id: "crash-id"), "a numeric 1 does not drop the crash")
+        XCTAssertTrue(uploader.uploadedBatches.isEmpty, "and the item is not sent in its place")
+        XCTAssertTrue(exporter.isAwaitingHybridBeforeSend(crashId: "crash-id"))
+
+        exporter.sendBeforeSendData(data: [crash])
+        exporter.waitForStoredCrashUploads()
+        XCTAssertTrue(exporter.didConfirmCrashUpload(id: "crash-id"), "the crash is sent when it does come back")
+    }
+
+    func test_hybridExport_aSkeletonWithoutATypeForAStoredCrash_isNotSent() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+        var skeleton = makeBeforeSendDroppedMark(spanId: try XCTUnwrap(CoralogixExporter.spanId(of: try handedCrash(handed))))
+        skeleton[Keys.beforeSendDropped.rawValue] = "true"
+
+        exporter.sendBeforeSendData(data: [skeleton])
+        exporter.waitForStoredCrashUploads()
+
+        XCTAssertTrue(uploader.uploadedBatches.isEmpty)
+        XCTAssertNil(exporter.crashUploadOutcome(id: "crash-id"))
+        XCTAssertTrue(exporter.isAwaitingHybridBeforeSend(crashId: "crash-id"))
+    }
+
+    /// An event the customer's beforeSend kept without a type is still sent, as on the native
+    /// path; only an item carrying a malformed mark is left out.
+    func test_hybridReturnedEvent_withoutAType_isUploaded_butNotWithAMalformedMark() throws {
+        let (exporter, uploader, handed) = try startHybrid()
+        let kept = makeErrorSpan(isCrash: false)
+        _ = exporter.export(spans: [kept], explicitTimeout: nil)
+        let event = try handedEvent(of: kept, in: handed)
+        var withoutType = event
+        var text = try XCTUnwrap(withoutType[Keys.text.rawValue] as? [String: Any])
+        var cxRum = try XCTUnwrap(text[Keys.cxRum.rawValue] as? [String: Any])
+        cxRum[Keys.eventContext.rawValue] = nil
+        text[Keys.cxRum.rawValue] = cxRum
+        withoutType[Keys.text.rawValue] = text
+        var malformed = withoutType
+        malformed[Keys.beforeSendDropped.rawValue] = "true"
+
+        exporter.sendBeforeSendData(data: [malformed])
+        XCTAssertTrue(uploader.uploadedBatches.isEmpty)
+
+        exporter.sendBeforeSendData(data: [withoutType])
+        XCTAssertEqual(uploader.uploadedEvents.compactMap(CoralogixExporter.spanId), [kept.spanId.hexString])
+    }
+
+    /// `tracesExporter` sees a stored crash when native has it, before the hand-over; neither
+    /// its return nor a second hand-over of the same crash forwards it again.
+    func test_hybridExport_storedCrash_reachesTracesExporterOnce() throws {
+        let forwarded = ForwardedSpanNames()
+        let (exporter, uploader, handed) = try startHybrid(tracesExporter: forwarded.append)
+        let crashName = makeErrorSpan(isCrash: true).name
+
+        for attempt in 1...2 {
+            _ = exporter.export(spans: [makeErrorSpan(isCrash: true)], explicitTimeout: nil)
+            let crash = try XCTUnwrap(handed.events.filter(isCrashEvent).last, "attempt \(attempt)")
+            exporter.sendBeforeSendData(data: [crash])
+            exporter.waitForStoredCrashUploads()
+        }
+
+        XCTAssertEqual(uploader.uploadedEvents.count, 2, "the crash is sent both times")
+        XCTAssertEqual(forwarded.names.filter { $0 == crashName }.count, 1, "but forwarded once")
     }
 
     /// A mark whose span id native never handed a stored crash over with settles nothing, and
@@ -719,6 +825,23 @@ private final class HandedToBeforeSend {
     func append(_ batch: [[String: Any]]) {
         lock.lock(); defer { lock.unlock() }
         collected.append(contentsOf: batch)
+    }
+}
+
+/// The span names a `tracesExporter` receives.
+private final class ForwardedSpanNames {
+    private let lock = NSLock()
+    private var collected: [String] = []
+
+    var names: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return collected
+    }
+
+    func append(_ data: CoralogixTraceExporterData) {
+        let names = data.tracesData.resourceSpans.flatMap { $0.scopeSpans }.flatMap { $0.spans }.map { $0.name }
+        lock.lock(); defer { lock.unlock() }
+        collected.append(contentsOf: names)
     }
 }
 

@@ -227,18 +227,8 @@ final class ErrorOnlyBuffer {
             Log.e("[ErrorOnlyBuffer] an event of \(event.count) bytes is over the 1 MB limit — dropped")
             return true
         }
-        var session = sessions[sessionId] ?? Session(metadata: Metadata(sessionId: sessionId, owner: owner,
-                                                                        createdAt: Date(), triggered: false,
-                                                                        sentOffset: 0, failedUploads: 0))
-        if !session.diskFailed && !appendLocked(event, to: &session) {
-            session.diskFailed = true
-        }
-        if session.diskFailed {
-            session.memory.append(event)
-            session.memoryBytes += event.count
-        }
-        session.eventCount += 1
-        session.byteCount += event.count + 1
+        var session = sessions[sessionId] ?? newSession(sessionId)
+        appendHeldLocked(event, to: &session)
 
         let overflowed = session.eventCount > maxEvents
             || session.byteCount > maxBytes
@@ -253,15 +243,67 @@ final class ErrorOnlyBuffer {
         return true
     }
 
+    /// What `holdStored` did with a stored crash.
+    enum StoredHold: Equatable {
+        /// Held: from now on the buffer's copy is the crash's only one.
+        case held
+        /// The session has had its error: the crash is sent as it is.
+        case sessionHadItsError
+        /// Too large to hold: dropped.
+        case dropped
+    }
+
+    /// Holds a stored crash of `sessionId` that `beforeSend` left without error severity, so the
+    /// session sends it if it has its error later. The crash's own file is deleted once it is
+    /// held, so it is held past the caps, which would clear it with everything else, and for a
+    /// session this buffer stopped holding for: it belongs to an earlier launch. It goes after
+    /// what that launch left for the session, if anything.
+    func holdStored(_ event: Data, sessionId: String) -> StoredHold {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isTriggeredLocked(sessionId) else { return .sessionHadItsError }
+        guard event.count <= Self.maxEventBytes else {
+            Log.e("[ErrorOnlyBuffer] a stored crash of \(event.count) bytes is over the 1 MB limit — dropped")
+            return .dropped
+        }
+        var session = sessions[sessionId] ?? newSession(sessionId)
+        appendHeldLocked(event, to: &session)
+        sessions[sessionId] = session
+        return .held
+    }
+
+    private func newSession(_ sessionId: String) -> Session {
+        Session(metadata: Metadata(sessionId: sessionId, owner: owner, createdAt: Date(), triggered: false,
+                                   sentOffset: 0, failedUploads: 0))
+    }
+
+    /// Appends `event` to the session's file, or to its memory once a write has failed there.
+    private func appendHeldLocked(_ event: Data, to session: inout Session) {
+        if !session.diskFailed && !appendLocked(event, to: &session) {
+            session.diskFailed = true
+        }
+        if session.diskFailed {
+            session.memory.append(event)
+            session.memoryBytes += event.count
+        }
+        session.eventCount += 1
+        session.byteCount += event.count + 1
+    }
+
     /// Returns whether the write reached disk. A failed one is cut back to the last whole event.
     private func appendLocked(_ event: Data, to session: inout Session) -> Bool {
         let fileURL = eventsURL(of: session.metadata.sessionId)
         do {
             if !session.fileCreated {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try writer.replace(fileURL, with: Data())
-                try writeMetadataLocked(session.metadata)
-                session.saved = session.metadata
+                if session.metadata.owner != owner, let length = existingFileLength(fileURL) {
+                    // An earlier launch's file: what it holds stays, and this event goes after it.
+                    session.fileLength = length
+                } else {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try writer.replace(fileURL, with: Data())
+                    try writeMetadataLocked(session.metadata)
+                    session.saved = session.metadata
+                }
                 session.fileCreated = true
             }
             let line = event + Self.newline
@@ -329,9 +371,7 @@ final class ErrorOnlyBuffer {
     private func appendTriggerLocked(_ error: Data, sessionId: String) -> Bool {
         guard error.count <= Self.maxEventBytes, !discardedSessionIds.contains(sessionId) else { return false }
         let existing = sessions[sessionId]
-        var session = existing ?? Session(metadata: Metadata(sessionId: sessionId, owner: owner,
-                                                             createdAt: Date(), triggered: false,
-                                                             sentOffset: 0, failedUploads: 0))
+        var session = existing ?? newSession(sessionId)
         // Behind what is held in memory, or in a file an earlier launch left, it would not be last.
         guard !session.diskFailed, session.metadata.owner == owner else { return false }
         guard appendLocked(error, to: &session) else {
@@ -704,9 +744,14 @@ final class ErrorOnlyBuffer {
 
     /// What the drain has yet to send: a mostly delivered file takes little of the budget.
     private func unsentBytesLocked(_ metadata: Metadata) -> Int {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: eventsURL(of: metadata.sessionId).path)
-        let fileBytes = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        let fileBytes = existingFileLength(eventsURL(of: metadata.sessionId)).flatMap { Int(exactly: $0) } ?? 0
         return max(0, fileBytes - (Int(exactly: metadata.sentOffset) ?? fileBytes))
+    }
+
+    /// nil when there is no file.
+    private func existingFileLength(_ url: URL) -> UInt64? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.size] as? NSNumber)?.uint64Value
     }
 
     // MARK: - Files

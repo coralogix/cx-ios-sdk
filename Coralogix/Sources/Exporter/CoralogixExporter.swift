@@ -308,7 +308,7 @@ public class CoralogixExporter: SpanExporter {
 
     /// The spans `tracesExporter` should see: every non-crash span, and each crash only the
     /// first time this process forwards it.
-    private func spansToForward(_ spans: [SpanData]) -> [SpanData] {
+    func spansToForward(_ spans: [SpanData]) -> [SpanData] {
         crashUploadLock.lock()
         defer { crashUploadLock.unlock() }
         return spans.filter { span in
@@ -506,8 +506,11 @@ public class CoralogixExporter: SpanExporter {
     }
     
     internal func sendBeforeSendData(data: [[String: Any]]) {
-        let returnedIds = Set(data.compactMap(Self.spanId))
-        let live = settlingHandOvers(in: data, returnedIds: returnedIds).filter(Self.isUploadable)
+        // A malformed drop mark is left out before anything reads its span id, so it releases
+        // nothing: a stored crash it stands for stays out, as if never handed back.
+        let answers = data.filter { !Self.isMalformedDropMark($0) }
+        let returnedIds = Set(answers.compactMap(Self.spanId))
+        let live = settlingHandOvers(in: answers, returnedIds: returnedIds).filter(Self.isUploadable)
         let rebuilt = live.compactMap(restoringErrorOnlyMode).map(rebuildOtelSpanAttributes)
         // What the callback dropped from the batches these came back from is released with them.
         self.uploadLive(self.routeErrorOnly(rebuilt, releasing: returnedIds.union(takeHandedTraceBatches(returnedIds))))
@@ -537,7 +540,7 @@ public class CoralogixExporter: SpanExporter {
                 continue
             }
             settled.insert(spanId)
-            sendReturnedCrash(event, id: crashId)
+            sendReturnedCrash(event, id: crashId, spanId: spanId)
         }
         return live
     }
@@ -550,6 +553,7 @@ public class CoralogixExporter: SpanExporter {
         releaseErrorOnlyModes(of: spanIds)
         for spanId in spanIds {
             if let crashId = takeHandedCrash(spanId: spanId) {
+                settleStoredCrashTrace(spanId: spanId, sent: false)
                 recordCrashOutcome(CrashUploadAnswer(outcome: .policyDropped), ids: [crashId])
             } else {
                 settleLiveDelivery(of: spanId)
@@ -557,8 +561,22 @@ public class CoralogixExporter: SpanExporter {
         }
     }
 
+    /// Only a JSON `true`: through `NSNumber` bridging a numeric 1 would also read as `true`.
     private static func isDropMark(_ item: [String: Any]) -> Bool {
-        item[Keys.beforeSendDropped.rawValue] as? Bool == true
+        guard let mark = item[Keys.beforeSendDropped.rawValue] else { return false }
+        return CFGetTypeID(mark as CFTypeRef) == CFBooleanGetTypeID() && mark as? Bool == true
+    }
+
+    /// An item that carries the mark key with anything but a JSON `true`, and has no event type:
+    /// a wrapper's mark gone wrong, not an event a `beforeSend` kept. Uploaded, it would send a
+    /// skeleton. An event the customer's `beforeSend` returned without a type, and no mark key, is
+    /// still sent, as on the native path.
+    private static func isMalformedDropMark(_ item: [String: Any]) -> Bool {
+        guard item[Keys.beforeSendDropped.rawValue] != nil, !isDropMark(item) else { return false }
+        let eventContext = cxRum(of: item)?[Keys.eventContext.rawValue] as? [String: Any]
+        if let type = eventContext?[Keys.type.rawValue] as? String, !type.isEmpty { return false }
+        Log.d("[CoralogixExporter] a malformed drop mark handed back by beforeSend — dropped")
+        return true
     }
 
     /// `answers` without those to a stored crash handed over by an exporter since retired, events
@@ -604,15 +622,16 @@ public class CoralogixExporter: SpanExporter {
 
     /// A stored crash a hybrid `beforeSend` handed back. Whether it still is its session's error is
     /// decided on what came back, as it is after the native `beforeSend`.
-    private func sendReturnedCrash(_ event: [String: Any], id: String) {
+    private func sendReturnedCrash(_ event: [String: Any], id: String, spanId: String) {
         guard let restored = restoringErrorOnlyMode(in: event) else {
             // The customer's beforeSend took it out of its session, and would again on every
             // launch, so it is finished with like a crash that beforeSend dropped.
             Log.e("[CoralogixExporter] stored crash \(id) came back from beforeSend without its session — dropped")
+            settleStoredCrashTrace(spanId: spanId, sent: false)
             recordCrashOutcome(CrashUploadAnswer(outcome: .policyDropped), ids: [id])
             return
         }
-        sendStoredCrash(crashOfErrorOnlySession([restored]), id: id, ifNothingIsLeft: .policyDropped)
+        sendOrHoldStoredCrash([restored], id: id, spanId: spanId, ifNothingIsLeft: .policyDropped)
     }
 
     /// Hybrid (`beforeSendCallBack`) path: spans are encoded *before* the JS edit and the
@@ -755,23 +774,39 @@ public class CoralogixExporter: SpanExporter {
     /// sent when it comes back (`sendBeforeSendData`).
     private func uploadCrash(_ span: SpanData, options: CoralogixExporterOptions) {
         guard let id = crashEventId(of: span) else { return }
+        let spanId = Helper.getTraceAndSpanId(otel: span).spanId
         let encoded = autoreleasepool { encodeSpans(spans: [span]) }
         if let callback = hybridBeforeSend(options), !encoded.isEmpty {
             // Both before the callback: its answer can come back before it returns.
-            rememberHandedCrash(id, spanId: Helper.getTraceAndSpanId(otel: span).spanId)
+            rememberHandedCrash(id, spanId: spanId)
             rememberErrorOnlyModes(of: encoded)
             callback(encoded.deepCopy())
             return
         }
-        // A crash of a session held until an error is its trigger, decided after beforeSend
-        // like any other event's. One beforeSend took out of error severity triggers nothing,
-        // and is not sent: a session without an error sends nothing.
-        //
         // Nothing encoded means the native beforeSend dropped it or it could not be encoded.
         // With a beforeSend set, an encode failure is also labelled `.policyDropped`, so that
         // label is not proof the customer dropped it; the purge is the same either way.
-        sendStoredCrash(crashOfErrorOnlySession(encoded), id: id,
-                        ifNothingIsLeft: options.beforeSend != nil ? .policyDropped : .rejected)
+        sendOrHoldStoredCrash(encoded, id: id, spanId: spanId,
+                              ifNothingIsLeft: options.beforeSend != nil ? .policyDropped : .rejected)
+    }
+
+    /// A crash of a session held until an error is its trigger, decided after beforeSend like any
+    /// other event's. One beforeSend took out of error severity triggers nothing, and is held with
+    /// its session's events (`routeStoredCrash`): that copy is the crash's from then on, so its
+    /// file goes as a delivered crash's does. Its kept-back `tracesExporter` span is forwarded
+    /// only if it is sent now.
+    private func sendOrHoldStoredCrash(_ encoded: [[String: Any]], id: String, spanId: String,
+                                       ifNothingIsLeft unsent: CrashUploadOutcome) {
+        let route = routeStoredCrash(encoded)
+        settleStoredCrashTrace(spanId: spanId, sent: route.sendsAnything)
+        switch route {
+        case .send(let events):
+            sendStoredCrash(events, id: id, ifNothingIsLeft: unsent)
+        case .held:
+            recordCrashOutcome(CrashUploadAnswer(outcome: .delivered), ids: [id])
+        case .dropped:
+            recordCrashOutcome(CrashUploadAnswer(outcome: .rejected), ids: [id])
+        }
     }
 
     /// Sends an encoded stored crash on `storedCrashUploadQueue` and records the answer. With
