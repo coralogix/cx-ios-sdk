@@ -14,8 +14,7 @@ struct LifeCycleContext {
         self.lifeCycleType = otel.getAttribute(forKey: Keys.type.rawValue) as? String ?? ""
     }
     
-    /// The life-cycle event sent on entering the background: it carries a forced snapshot and
-    /// skips the hybrid beforeSend round trip, so both checks must agree on what it is.
+    /// The life-cycle event sent on entering the background, which carries a forced snapshot.
     static func isBackgroundEvent(type: CoralogixEventType?, lifeCycleName: String?) -> Bool {
         type == .lifeCycle && lifeCycleName == Keys.appDidEnterBackgroundNotification.rawValue
     }

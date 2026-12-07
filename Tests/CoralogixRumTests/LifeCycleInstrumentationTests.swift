@@ -57,9 +57,9 @@ final class LifeCycleInstrumentationTests: XCTestCase {
         XCTAssertNil(event[Keys.snapshotContext.rawValue])
     }
 
-    /// The hybrid callback here never answers, like JS/Dart that is suspended or killed before the
-    /// round trip finishes. The background event must still be uploaded, with its snapshot.
-    func testHybridBackgroundEvent_uploadsDirectlyAsSnapshotEvent_withoutBeforeSendAnswering() throws {
+    /// With a hybrid `beforeSend` set, the background event takes the round trip like every other
+    /// event: it is uploaded, with the snapshot it was encoded with, only when JS/Dart hands it back.
+    func testHybridBackgroundEvent_goesToBeforeSend_andUploadsAsSnapshotEventWhenItComesBack() throws {
         for framework in [SdkFramework.flutter(version: "1.0.0"), .reactNative(version: "1.0.0")] {
             let capture = EncodedEventCapture()
             let uploader = CapturingSpanUploader()
@@ -67,15 +67,21 @@ final class LifeCycleInstrumentationTests: XCTestCase {
             hybridOptions.beforeSendCallBack = capture.append
             try startSession(options: hybridOptions, sdkFramework: framework, uploadingTo: uploader)
 
-            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
             NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
 
-            let event = try XCTUnwrap(waitForLifeCycleEvent(.appDidEnterBackgroundNotification, in: uploader.cxRumPayloads),
-                                      "\(framework): the background event must upload without the round trip")
+            let handed = try XCTUnwrap(waitForHandedLifeCycleEvent(.appDidEnterBackgroundNotification, in: capture),
+                                       "\(framework): the background event must be handed to beforeSend")
+            XCTAssertNil(uploadedLifeCycleEvent(.appDidEnterBackgroundNotification, in: uploader),
+                         "\(framework): nothing is uploaded before beforeSend hands it back")
+            XCTAssertEqual(CoralogixExporter.cxRum(of: handed)?[Keys.isSnapshotEvent.rawValue] as? Bool, true,
+                           "\(framework): its forced snapshot is decided when it is encoded, before the hand-over")
+
+            coralogixRum?.sendBeforeSendData([handed])
+
+            let event = try XCTUnwrap(uploadedLifeCycleEvent(.appDidEnterBackgroundNotification, in: uploader),
+                                      "\(framework): the returned background event must be uploaded")
             XCTAssertEqual(event[Keys.isSnapshotEvent.rawValue] as? Bool, true, "\(framework)")
             XCTAssertNotNil(event[Keys.snapshotContext.rawValue] as? [String: Any], "\(framework)")
-            XCTAssertNotNil(waitForLifeCycleEvent(.appDidBecomeActiveNotification, in: capture.cxRumPayloads),
-                            "\(framework): other life-cycle events still take the beforeSend round trip")
 
             coralogixRum?.shutdown()
             coralogixRum = nil
@@ -83,9 +89,9 @@ final class LifeCycleInstrumentationTests: XCTestCase {
         }
     }
 
-    /// The background flush ends its background task when the export returns, so the event must
-    /// already be uploaded by then, not left waiting on a callback that may never answer.
-    func testHybridExport_backgroundEventIsUploadedBeforeExportReturns() throws {
+    /// The background flush ends its background task when the export returns, which is right after
+    /// the hand-over: by then the batch is with beforeSend, and none of it is uploaded.
+    func testHybridExport_backgroundEventIsHandedToBeforeSend_notUploadedWhenExportReturns() throws {
         let capture = EncodedEventCapture()
         let uploader = CapturingSpanUploader()
         var hybridOptions = try XCTUnwrap(options)
@@ -95,7 +101,7 @@ final class LifeCycleInstrumentationTests: XCTestCase {
         let exporter = try XCTUnwrap(rum.coralogixExporter)
         exporter.spanUploader = uploader
         drainPendingSpans()
-        let uploadedBefore = uploader.cxRumPayloads().count
+        let handedBefore = capture.cxRumPayloads().count
 
         let background = makeSamplingSpan(
             eventType: .lifeCycle,
@@ -103,11 +109,46 @@ final class LifeCycleInstrumentationTests: XCTestCase {
         let result = exporter.export(spans: [background, makeSamplingSpan(eventType: .networkRequest)], explicitTimeout: nil)
 
         XCTAssertEqual(result, .success)
-        let uploaded = Array(uploader.cxRumPayloads().dropFirst(uploadedBefore))
-        XCTAssertEqual(uploaded.map(Self.lifeCycleType), [Keys.appDidEnterBackgroundNotification.rawValue],
-                       "Only the background event uploads directly, before export returns")
-        XCTAssertTrue(capture.cxRumPayloads().contains { Self.eventType(of: $0) == CoralogixEventType.networkRequest.rawValue },
-                      "The network event still goes to beforeSend")
+        let handed = Array(capture.cxRumPayloads().dropFirst(handedBefore))
+        XCTAssertEqual(handed.map(Self.eventType), [CoralogixEventType.lifeCycle.rawValue, CoralogixEventType.networkRequest.rawValue],
+                       "The background event goes to beforeSend with the rest of its batch")
+        XCTAssertEqual(handed.first.flatMap(Self.lifeCycleType), Keys.appDidEnterBackgroundNotification.rawValue)
+        XCTAssertTrue(uploader.cxRumPayloads().isEmpty, "Nothing is uploaded before beforeSend hands it back")
+    }
+
+    /// JS/Dart is suspended with the app and can answer only once it runs again: the return path
+    /// has no time limit, so an answer after the app resumed is still uploaded.
+    func testHybridBackgroundEvent_answeredAfterTheAppResumes_isStillUploaded() throws {
+        let capture = EncodedEventCapture()
+        let uploader = CapturingSpanUploader()
+        var hybridOptions = try XCTUnwrap(options)
+        hybridOptions.beforeSendCallBack = capture.append
+        try startSession(options: hybridOptions, sdkFramework: .reactNative(version: "1.0.0"), uploadingTo: uploader)
+
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        let handed = try XCTUnwrap(waitForHandedLifeCycleEvent(.appDidEnterBackgroundNotification, in: capture))
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        coralogixRum?.flush()
+        XCTAssertNotNil(waitForHandedLifeCycleEvent(.appDidBecomeActiveNotification, in: capture),
+                        "Precondition: the app resumed, and its event went to beforeSend after the background one")
+
+        coralogixRum?.sendBeforeSendData([handed])
+
+        let event = try XCTUnwrap(uploadedLifeCycleEvent(.appDidEnterBackgroundNotification, in: uploader))
+        XCTAssertEqual(event[Keys.isSnapshotEvent.rawValue] as? Bool, true)
+        XCTAssertNotNil(event[Keys.snapshotContext.rawValue] as? [String: Any])
+    }
+
+    /// The encoded life-cycle event of `type` as the hybrid callback received it, once it has.
+    private func waitForHandedLifeCycleEvent(_ type: Keys, in capture: EncodedEventCapture) -> [String: Any]? {
+        guard waitForLifeCycleEvent(type, in: capture.cxRumPayloads) != nil else { return nil }
+        return capture.events().first { event in
+            CoralogixExporter.cxRum(of: event).flatMap(Self.lifeCycleType) == type.rawValue
+        }
+    }
+
+    private func uploadedLifeCycleEvent(_ type: Keys, in uploader: CapturingSpanUploader) -> [String: Any]? {
+        uploader.cxRumPayloads().first { Self.lifeCycleType(of: $0) == type.rawValue }
     }
 
     private static func eventType(of cxRum: [String: Any]) -> String? {
@@ -217,9 +258,13 @@ private final class EncodedEventCapture {
         collected.append(contentsOf: batch)
     }
 
-    func cxRumPayloads() -> [[String: Any]] {
+    func events() -> [[String: Any]] {
         lock.lock()
         defer { lock.unlock() }
-        return collected.compactMap { ($0[Keys.text.rawValue] as? [String: Any])?[Keys.cxRum.rawValue] as? [String: Any] }
+        return collected
+    }
+
+    func cxRumPayloads() -> [[String: Any]] {
+        events().compactMap { ($0[Keys.text.rawValue] as? [String: Any])?[Keys.cxRum.rawValue] as? [String: Any] }
     }
 }

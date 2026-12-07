@@ -217,6 +217,9 @@ public enum Keys: String {
     // span attribute only; not mapped into cx_rum, so it never reaches the wire and a
     // beforeSend callback cannot forge it.
     case crashEventId = "crash_event_id"
+    // Input key on an item a hybrid wrapper hands back through sendBeforeSendData: its
+    // beforeSend dropped the event handed over with this span id. Such an item is never uploaded.
+    case beforeSendDropped
     case buildId = "build_id"
     case stackTraceType = "stack_trace_type"
     case virt = "virt"

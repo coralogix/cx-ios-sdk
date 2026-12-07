@@ -94,14 +94,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
         if scenario.hybridBeforeSend {
-            // A hybrid wrapper's round trip: every event it is given comes back, edited or not.
-            let edits = scenario.hybridEdit
+            // A hybrid wrapper's round trip: every event it is given comes back, edited or not,
+            // and a crash its beforeSend dropped comes back as a marked item.
             options.beforeSendCallBack = { events in
-                AppDelegate.sdk?.sendBeforeSendData(edits ? events.map(hybridEdited) : events)
+                HybridRoundTrip.handBack(events.compactMap { hybridAnswer(to: $0, scenario) })
             }
         }
         let sdk = CoralogixRum(options: options,
                                sdkFramework: scenario.hybridBeforeSend ? .reactNative(version: "e2e") : .swift)
+        HybridRoundTrip.attach(sdk)
         if scenario.globalSpan {
             globalSpan = sdk.getCustomTracer()?.startGlobalSpan(name: "crash-e2e-global-span")
         }
@@ -113,6 +114,18 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             sdk.crashDeliveryScheduler.waitUntilAnswered()
             DispatchQueue.main.async { recovery = "done" }
         }
+    }
+
+    /// What the wrapper hands back for `event`; nil for a crash it dropped that carries no span id
+    /// to mark, which then does not come back.
+    private static func hybridAnswer(to event: [String: Any], _ scenario: Scenario) -> [String: Any]? {
+        let cxRum = (event["text"] as? [String: Any])?["cx_rum"] as? [String: Any]
+        let isCrash = (cxRum?["error_context"] as? [String: Any])?["is_crash"] as? Bool == true
+        guard scenario.hybridDropCrashes, isCrash else {
+            return scenario.hybridEdit ? hybridEdited(event) : event
+        }
+        guard let spanId = cxRum?["spanId"] as? String else { return nil }
+        return ["beforeSendDropped": true, "text": ["cx_rum": ["spanId": spanId]]]
     }
 
     private static func hybridEdited(_ event: [String: Any]) -> [String: Any] {
@@ -147,6 +160,31 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         default:
             return event
         }
+    }
+}
+
+/// The wrapper's way back into the SDK. A stored crash is handed over as soon as the SDK is set
+/// up, which can be before this app holds the instance: an answer given by then waits for it.
+enum HybridRoundTrip {
+    private static let lock = NSLock()
+    private static var sdk: CoralogixRum?
+    private static var waiting: [[[String: Any]]] = []
+
+    static func handBack(_ events: [[String: Any]]) {
+        lock.lock()
+        let sdk = self.sdk
+        if sdk == nil { waiting.append(events) }
+        lock.unlock()
+        sdk?.sendBeforeSendData(events)
+    }
+
+    static func attach(_ sdk: CoralogixRum) {
+        lock.lock()
+        self.sdk = sdk
+        let answers = waiting
+        waiting = []
+        lock.unlock()
+        answers.forEach { sdk.sendBeforeSendData($0) }
     }
 }
 

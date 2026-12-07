@@ -29,6 +29,12 @@ omitted; the focus here is user-facing behavior changes.
 ### Fixed
 - When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
 
+## [2.26.4] - 2026-12-07
+
+### Fixed
+- In React Native and Flutter apps that set a JavaScript or Dart `beforeSend`, crashes and the life-cycle event sent when the app moves to the background now pass through it, so it can edit or drop them. The background event can be missing when the app is closed right after it moves to the background.
+- tvOS: `beforeSend` now sees `interaction_context.is_masked_element`, so rules that drop or edit masked interactions work on Apple TV.
+
 ## [2.26.3] - 2026-12-02
 
 ### Fixed

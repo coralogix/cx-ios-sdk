@@ -59,6 +59,10 @@ extension CoralogixExporter {
                 live.append(event)
                 sends = true
             } else if hold(event, sessionId: route.sessionId) {
+                // The buffer carries it now: a copy awaiting its delivery (a React Native fatal a
+                // beforeSend lowered) is answered, as for a held trigger, so a later launch does not
+                // hold it a second time.
+                if let spanId = route.spanId { settleLiveDelivery(of: spanId) }
                 sends = false
             } else {
                 // Its session had its error on another thread since the check above.
@@ -95,7 +99,7 @@ extension CoralogixExporter {
         }
         let isAwaited = awaitedCopy == .untilTheHangEnds
         guard errorOnlyBuffer.triggerHolding(data, sessionId: route.sessionId, isAwaited: isAwaited) else { return false }
-        if let spanId = route.spanId { handOverLiveDelivery(of: spanId) }
+        if let spanId = route.spanId { settleLiveDelivery(of: spanId) }
         return true
     }
 
@@ -109,17 +113,50 @@ extension CoralogixExporter {
         return errorOnlyBuffer.hold(data, sessionId: sessionId)
     }
 
-    /// A stored crash, encoded: if its session is held until an error, the crash is its trigger,
-    /// provided `beforeSend` left it an error. Returns what to send. The session drains once the
-    /// crash is finished with (`recordCrashOutcome`).
-    func crashOfErrorOnlySession(_ encoded: [[String: Any]]) -> [[String: Any]] {
-        guard let event = encoded.first, let route = ErrorOnlyRoute(event) else { return encoded }
-        guard route.isError || errorOnlyBuffer.isTriggered(route.sessionId) else {
-            Log.d("[CoralogixExporter] crash of session \(route.sessionId) is no longer an error after beforeSend — not sent")
-            return []
+    /// What becomes of a stored crash, encoded, after every `beforeSend`.
+    enum StoredCrashRoute {
+        /// Sent in a request of its own; nothing left to send when `beforeSend` dropped it.
+        case send([[String: Any]])
+        /// Held by its session, which had no error, as the session's other events are.
+        case held
+        /// Could not be held.
+        case dropped
+
+        var sendsAnything: Bool {
+            if case .send(let events) = self { return !events.isEmpty }
+            return false
+        }
+    }
+
+    /// A stored crash, encoded. If its session is held until an error, the crash is its trigger,
+    /// provided `beforeSend` left it an error, and is sent; the session drains once the crash is
+    /// finished with (`recordCrashOutcome`). One `beforeSend` took out of error severity, in a
+    /// session that has not had its error, is held with that session's events: the session sends
+    /// it if it has its error later, and discards it with them otherwise.
+    func routeStoredCrash(_ encoded: [[String: Any]]) -> StoredCrashRoute {
+        guard let event = encoded.first, let route = ErrorOnlyRoute(event) else { return .send(encoded) }
+        if !route.isError && !errorOnlyBuffer.isTriggered(route.sessionId) {
+            switch holdStoredCrash(event, sessionId: route.sessionId) {
+            case .held: return .held
+            case .dropped: return .dropped
+            case .sessionHadItsError: break
+            }
         }
         errorOnlyBuffer.trigger(route.sessionId)
-        return encoded.map(OtelSpan.markingSessionHasError)
+        return .send(encoded.map(OtelSpan.markingSessionHasError))
+    }
+
+    private func holdStoredCrash(_ event: [String: Any], sessionId: String) -> ErrorOnlyBuffer.StoredHold {
+        guard JSONSerialization.isValidJSONObject(event),
+              let data = try? JSONSerialization.data(withJSONObject: event) else {
+            Log.e("[CoralogixExporter] a stored crash held for an error could not be encoded — dropped")
+            return .dropped
+        }
+        let held = errorOnlyBuffer.holdStored(data, sessionId: sessionId)
+        if held == .held {
+            Log.d("[CoralogixExporter] crash of session \(sessionId) is no longer an error after beforeSend — held with its session")
+        }
+        return held
     }
 
     /// The mode and session an event is handed to a hybrid `beforeSend` with.
@@ -180,16 +217,32 @@ extension CoralogixExporter {
         return hybridModes.remove(at: index).mode
     }
 
+    /// Forgets the modes recorded for `spanIds`: events a hybrid `beforeSend` dropped, which are
+    /// never restored.
+    func releaseErrorOnlyModes(of spanIds: Set<String>) {
+        guard !spanIds.isEmpty else { return }
+        hybridModesLock.lock()
+        defer { hybridModesLock.unlock() }
+        hybridModes.removeAll { spanIds.contains($0.spanId) }
+    }
+
     /// `event` with its `text.cx_rum.session_context` changed by `change`; unchanged when it has none.
     static func updatingSessionContext(of event: [String: Any],
                                        _ change: (inout [String: Any]) -> Void) -> [String: Any] {
+        updatingContext(.sessionContext, of: event, change)
+    }
+
+    /// `event` with its `text.cx_rum.<context>` changed by `change`; unchanged when it has none.
+    static func updatingContext(_ context: Keys,
+                                of event: [String: Any],
+                                _ change: (inout [String: Any]) -> Void) -> [String: Any] {
         guard var text = event[Keys.text.rawValue] as? [String: Any],
               var cxRum = text[Keys.cxRum.rawValue] as? [String: Any],
-              var session = cxRum[Keys.sessionContext.rawValue] as? [String: Any] else {
+              var value = cxRum[context.rawValue] as? [String: Any] else {
             return event
         }
-        change(&session)
-        cxRum[Keys.sessionContext.rawValue] = session
+        change(&value)
+        cxRum[context.rawValue] = value
         text[Keys.cxRum.rawValue] = cxRum
         var result = event
         result[Keys.text.rawValue] = text
@@ -236,22 +289,23 @@ extension CoralogixExporter {
     /// One request of held events, through the stored-crash request settings: a slow network
     /// should not lose a request that will not come again this launch.
     func uploadHeld(_ events: [[String: Any]]) -> SpanUploadResult {
-        isRetired ? .notAttempted : spanUploader.upload(events, endPoint: endPoint, kind: .storedCrash)
+        isRetired ? .notAttempted : spanUploader.upload(shapedForUpload(events), endPoint: endPoint, kind: .storedCrash)
     }
 
     // MARK: - tracesExporter
 
     /// The spans `tracesExporter` may see now. A span of an error-only session that has not had its
     /// error is kept back until `routeErrorOnly` knows whether it is sent: a held event never
-    /// reaches it. Stored crashes are forwarded as before.
+    /// reaches it. So is every stored crash of an error-only session, until its own routing
+    /// (`settleStoredCrashTrace`): whether it is sent is known only after `beforeSend`, which may
+    /// drop it or leave it no error, and so held.
     func holdingErrorOnlyTraces(of spans: [SpanData]) -> [SpanData] {
         var forwarded: [SpanData] = []
         var held: [(spanId: String, span: SpanData)] = []
         for span in spans {
             let sessionId = attributeStringValue(forKey: Keys.sessionId.rawValue, span: span) ?? ""
-            let waits = isErrorOnly(span)
-                && span.getAttribute(forKey: Keys.crashEventId.rawValue) == nil
-                && !errorOnlyBuffer.isTriggered(sessionId)
+            let isStoredCrash = span.getAttribute(forKey: Keys.crashEventId.rawValue) != nil
+            let waits = isErrorOnly(span) && (isStoredCrash || !errorOnlyBuffer.isTriggered(sessionId))
             if waits {
                 held.append((Helper.getTraceAndSpanId(otel: span).spanId, span))
             } else {
@@ -276,7 +330,13 @@ extension CoralogixExporter {
         let sent = heldTraceSpans.filter { settled[$0.spanId] == true }.map(\.span)
         heldTraceSpans.removeAll { settled[$0.spanId] != nil || released.contains($0.spanId) }
         heldTraceSpansLock.unlock()
-        forwardTraces(sent)
+        forwardTraces(spansToForward(sent))
+    }
+
+    /// Forwards the kept-back span of the stored crash handed over or encoded under `spanId` if it
+    /// is sent, and forgets it either way.
+    func settleStoredCrashTrace(spanId: String, sent: Bool) {
+        forwardErrorOnlyTraces([spanId: sent], releasing: [])
     }
 
     /// Forgets the kept-back spans of `spans` that encoding dropped: the native `beforeSend`

@@ -198,18 +198,21 @@ struct CxRumPayloadBuilder {
     private func addInteractionContext(to result: inout [String: Any]) {
         guard rum.eventContext.type == CoralogixEventType.userInteraction,
               let interactionContext = rum.interactionContext else { return }
-        let dictionary = interactionContext.getDictionary()
-        // The `tv` schema rejects undeclared fields, so tvOS keeps only the ones it declares
-        // rather than dropping today's mobile-only extras by name.
-        result[Keys.interactionContext.rawValue] = isTv
-            ? dictionary.filter { Self.tvInteractionKeys.contains($0.key) }
-            : dictionary
+        // Complete on every platform: `beforeSend` keys masking rules on fields the `tv` schema
+        // does not declare (`is_masked_element`), so tvOS trims them only on upload.
+        result[Keys.interactionContext.rawValue] = interactionContext.getDictionary()
     }
 
     private static let tvInteractionKeys: Set<String> = [
         Keys.eventName.rawValue, Keys.targetElement.rawValue, Keys.elementId.rawValue,
         Keys.targetElementInnerText.rawValue, Keys.attributes.rawValue
     ]
+
+    /// `interaction_context` as the `tv` schema accepts it. The schema rejects undeclared fields,
+    /// so this keeps the ones it declares rather than dropping today's mobile-only extras by name.
+    static func tvInteractionFields(of interaction: [String: Any]) -> [String: Any] {
+        interaction.filter { tvInteractionKeys.contains($0.key) }
+    }
     
     private func addInternalContext(to result: inout [String: Any]) {
         if rum.eventContext.type == CoralogixEventType.internalKey,

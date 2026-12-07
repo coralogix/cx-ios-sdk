@@ -431,6 +431,10 @@ extension CoralogixRum: StoredCrashSending {
     func cancelStoredCrashSend() {
         self.coralogixExporter?.spanUploader.cancelStoredCrashUploads()
     }
+
+    func isAwaitingHybridBeforeSend(crashId: String) -> Bool {
+        self.coralogixExporter?.isAwaitingHybridBeforeSend(crashId: crashId) ?? false
+    }
 }
 
 public enum FirebasePresence: Equatable {
