@@ -52,7 +52,7 @@ enum CrashUploadOutcome: Equatable {
     case delivered
     /// Refused for good by the backend (a 4xx other than 408/429, or an unencodable payload).
     case rejected
-    /// Dropped before sending by sampling, `ignoreErrors` or the native `beforeSend`.
+    /// Dropped before sending by sampling, `ignoreErrors` or a `beforeSend`, native or hybrid.
     case policyDropped
     /// Worth sending again; `counted` says whether it uses up one of the crash's attempts.
     case failed(counted: Bool)
@@ -147,6 +147,12 @@ final class SpanUploader: SpanUploading {
             Keys.logs.rawValue: spans,
             Keys.skipEnrichmentWithIp.rawValue: !options.collectIPData
         ]
+        // An invalid object (a NaN, a non-string key) raises an Objective-C exception that the
+        // catch below cannot stop. A `beforeSend` can hand back either.
+        guard JSONSerialization.isValidJSONObject(jsonObject) else {
+            Log.e("[SpanUploader] payload is not valid JSON — dropped")
+            return .permanentReject
+        }
 
         let requestJsonData: Data
         do {

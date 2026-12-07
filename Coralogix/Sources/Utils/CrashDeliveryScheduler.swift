@@ -50,6 +50,8 @@ protocol StoredCrashSending: AnyObject {
                          completion: @escaping (CrashUploadAnswer) -> Void)
     /// Cancels the send in flight; it answers `notAttempted`.
     func cancelStoredCrashSend()
+    /// Whether the crash was handed to a hybrid `beforeSend` that has not handed it back.
+    func isAwaitingHybridBeforeSend(crashId: String) -> Bool
 }
 
 /// Sends the stored crashes of earlier launches, one at a time, the way the Android SDK does.
@@ -70,7 +72,9 @@ final class CrashDeliveryScheduler {
 
     static let retrySlots: [TimeInterval] = [30, 120]
     static var lastSlot: TimeInterval { retrySlots.last ?? 0 }
-    /// The stored-crash request's 120 s bound, plus 10 s.
+    /// The stored-crash request's 120 s bound, plus 10 s. For a crash handed to a hybrid
+    /// `beforeSend` it covers the round trip as well: one that comes back late and then uploads
+    /// for long can still be answered after it, and the pass then ends as for any late answer.
     static let answerTimeout: TimeInterval = 130
     static let maxAge: TimeInterval = 7 * 24 * 60 * 60
     static let maxFailedUploads = 16
@@ -239,8 +243,19 @@ final class CrashDeliveryScheduler {
         defer { inFlight.leave() }
 
         guard let answer = answer else {
-            Log.w("[CrashDelivery] no answer for crash \(item.crashId) within \(Int(Self.answerTimeout)) s — kept for a later launch")
-            end(pass)
+            guard sender?.isAwaitingHybridBeforeSend(crashId: item.crashId) == true else {
+                Log.w("[CrashDelivery] no answer for crash \(item.crashId) within \(Int(Self.answerTimeout)) s — kept for a later launch")
+                end(pass)
+                return
+            }
+            // A wrapper whose beforeSend drops an event by leaving it out sends no mark, so this
+            // crash may never come back, and every launch would hand it over first again. Counted
+            // as a failed upload, it is purged after `maxFailedUploads` launches instead of
+            // holding up the crashes behind it until `maxAge`.
+            Log.e("[CrashDelivery] crash \(item.crashId) did not come back from the hybrid beforeSend within \(Int(Self.answerTimeout)) s — counted as a failed upload, next crash")
+            store.countFailedUpload(of: item.crashId)
+            pass.index += 1
+            run(pass)
             return
         }
         let answeredAt = clock.now()

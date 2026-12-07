@@ -192,9 +192,9 @@ class CxRumBuilder {
     /// point can never swallow the one-shot promotion.
     ///
     /// The background life-cycle event always carries a snapshot, regardless of the
-    /// throttle: it is the last event the background flush is guaranteed to ship before the
-    /// app may be suspended or killed, so it reports the session's final counts (browser
-    /// parity with the `visibilitychange → hidden` event). Other life-cycle events don't.
+    /// throttle: it is the last event of the background flush, sent before the app may be
+    /// suspended or killed, so it reports the session's final counts (browser parity with
+    /// the `visibilitychange → hidden` event). Other life-cycle events don't.
     internal func buildSnapshotContextIfNeeded(for eventContext: EventContext,
                                                pendingTrigger: PendingSnapshotTrigger? = nil) -> SnapshotContext? {
         let currentTime = otel.getStartTime() ?? Date().timeIntervalSince1970

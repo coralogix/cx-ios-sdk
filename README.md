@@ -136,7 +136,7 @@ The fields accepted by `CoralogixExporterOptions`. Each one is described in deta
 | resolveTargetName | `((UIView) -> String?)?` | Returns a human-readable name for a tapped view, used as `target_element`. Return `nil` to fall back to the class name. Runs on the main thread on every tap, so keep it fast. | No |
 
 > [!NOTE]
-> In React Native and Flutter apps, crashes and the life-cycle event sent when the app moves to the background do not pass through the JavaScript or Dart `beforeSend`. They are sent directly so they are not lost when the app closes.
+> From version 2.26.4, in React Native and Flutter apps that set a JavaScript or Dart `beforeSend`, crashes and the life-cycle event sent when the app moves to the background pass through it, so it can edit or drop them. The background event can be missing when the app is closed right after it moves to the background.
 
 ### Instrumentations
 Turn on/off specific instrumentation, default to true. Each instrumentation is responsible for which data the SDK will track and collect for you.

@@ -277,6 +277,51 @@ final class ErrorOnlyBufferTests: XCTestCase {
         XCTAssertNil(relaunch.metadata(of: "own"), "This instance's own untriggered buffer goes.")
     }
 
+    // MARK: - Stored crashes held for an error
+
+    /// What the earlier launch held stays, and the crash goes after it.
+    func testHoldStored_inAnEarlierLaunchsSession_goesAfterWhatThatLaunchHeld() throws {
+        makeBuffer().hold(event(0), sessionId: "crashed")
+        let relaunch = makeBuffer()
+        _ = relaunch.adoptLeftovers(crashedSessionIds: ["crashed"])
+
+        XCTAssertEqual(relaunch.holdStored(event(1), sessionId: "crashed"), .held)
+        relaunch.trigger("crashed")
+
+        let chunk = try XCTUnwrap(relaunch.nextChunk(of: "crashed", maxEvents: 500, maxBytes: ErrorOnlyDrain.maxBytesPerRequest))
+        XCTAssertEqual(chunk.events.map(index), [0, 1])
+    }
+
+    /// Past the cap, a crash's only copy would be cleared with everything else.
+    func testHoldStored_pastTheCap_keepsEverything() throws {
+        let buffer = makeBuffer(maxRumEvents: 1)
+        buffer.hold(event(0), sessionId: "s")
+
+        XCTAssertEqual(buffer.holdStored(event(1), sessionId: "s"), .held)
+        buffer.trigger("s")
+
+        let chunk = try XCTUnwrap(buffer.nextChunk(of: "s", maxEvents: 500, maxBytes: ErrorOnlyDrain.maxBytesPerRequest))
+        XCTAssertEqual(chunk.events.map(index), [0, 1])
+    }
+
+    func testHoldStored_forASessionNoLongerHeldFor_opensItAgain() throws {
+        let buffer = makeBuffer()
+        buffer.discardUntriggered("ended")
+
+        XCTAssertEqual(buffer.holdStored(event(1), sessionId: "ended"), .held)
+        buffer.trigger("ended")
+
+        let chunk = try XCTUnwrap(buffer.nextChunk(of: "ended", maxEvents: 500, maxBytes: ErrorOnlyDrain.maxBytesPerRequest))
+        XCTAssertEqual(chunk.events.map(index), [1])
+    }
+
+    func testHoldStored_answersWhyItHeldNothing() {
+        let buffer = makeBuffer()
+        XCTAssertEqual(buffer.holdStored(event(0, padding: ErrorOnlyBuffer.maxEventBytes + 1), sessionId: "s"), .dropped)
+        buffer.trigger("s")
+        XCTAssertEqual(buffer.holdStored(event(1), sessionId: "s"), .sessionHadItsError)
+    }
+
     /// A buffer waiting on a crash that is never sent (a fatal hang with ANR reporting off) is only
     /// ever looked at here, so the age limit must apply here too.
     func testLeftoverPastTheAgeLimit_isDeletedAtLaunch_evenWhileWaitingForItsCrash() throws {

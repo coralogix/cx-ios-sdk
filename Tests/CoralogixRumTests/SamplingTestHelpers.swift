@@ -109,6 +109,18 @@ func makeSamplingOptions(sampleRate: Int,
     )
 }
 
+/// What a hybrid wrapper hands back through `sendBeforeSendData` in place of a crash its
+/// `beforeSend` dropped: the span id native handed the crash over with, and the mark.
+func makeBeforeSendDroppedMark(spanId: String) -> [String: Any] {
+    [Keys.beforeSendDropped.rawValue: true,
+     Keys.text.rawValue: [Keys.cxRum.rawValue: [Keys.spanId.rawValue: spanId]]]
+}
+
+/// The mark a wrapper hands back for `event`, an encoded event native handed to its `beforeSend`.
+func makeBeforeSendDroppedMark(for event: [String: Any]) throws -> [String: Any] {
+    makeBeforeSendDroppedMark(spanId: try XCTUnwrap(CoralogixExporter.spanId(of: event)))
+}
+
 /// Every public instrumentation switch turned off. The truth-table rows that describe
 /// "options set all to false" start from this and flip individual keys back on.
 let allInstrumentationsOff: [CoralogixExporterOptions.InstrumentationType: Bool] = [

@@ -106,10 +106,12 @@ final class ViewManagerTests: XCTestCase {
         let manager = ViewManager(keyChain: nil)
         manager.set(cxView: CXView(state: .notifyOnAppear, name: "Notifications"))
         manager.shutdown()
-        
+
+        // Read through the queue first: shutdown clears on a barrier, and the fields below are
+        // read directly, so on a slow runner they could be read before it ran.
+        XCTAssertEqual(manager.getUniqueViewCount(), 0)
         XCTAssertNil(manager.visibleView)
         XCTAssertNil(manager.prevViewName)
-        XCTAssertEqual(manager.getUniqueViewCount(), 0)
     }
     
     func testSet_doesNotDuplicateSameView() {

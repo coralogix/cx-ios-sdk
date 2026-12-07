@@ -43,7 +43,8 @@ struct HeldJsFatal: Codable, Equatable {
     let crashTime: Date
     let session: StoredCrashRecord.Session
     let fields: ErrorFields
-    /// Set once the live send is delivered.
+    /// Set once the live send is delivered, or the wrapper's `beforeSend` dropped it: either way
+    /// the next launch does not send it, and only removes its process's native report.
     var liveDelivered: Bool? = nil
 
     static func isHeld(crashId: String) -> Bool {
@@ -115,7 +116,8 @@ extension CoralogixRum {
         let span = makeSpan(event: .error, source: .crash, severity: .error)
         // Before the span ends, so the answer cannot come ahead of its listener.
         coralogixExporter?.awaitLiveDelivery(spanId: span.context.spanId.hexString, copy: .untilDelivered) { delivered in
-            // Delivered only: one refused or dropped never reached the product.
+            // Delivered, or dropped by the wrapper's beforeSend: nothing is left to send. One
+            // refused, or lost on the way, never reached the product.
             if delivered { store.markJsFatalDelivered(crashId: held.crashId) }
         }
         fields.apply(to: span)
@@ -175,11 +177,12 @@ extension CoralogixRum {
                 continue
             }
             let nativeIsRecorded = nativeIndex.map { store.record(for: readable[$0].crash.crashId) != nil } ?? false
-            // Already reported by its live send: only its native report is left to drop.
+            // Already reported by its live send, or dropped by the wrapper's beforeSend then: only
+            // its native report is left to drop.
             if fatal.liveDelivered == true {
                 if let nativeIndex, !nativeIsRecorded {
                     let native = readable.remove(at: nativeIndex)
-                    Log.d("[JsFatalRecovery] \(fatal.crashId) was delivered live — dropping its native report \(native.crash.crashId)")
+                    Log.d("[JsFatalRecovery] \(fatal.crashId) was settled by its live send — dropping its native report \(native.crash.crashId)")
                     store.forget(copy: native.copy, crashId: native.crash.crashId)
                 }
                 store.removeCopy(file)

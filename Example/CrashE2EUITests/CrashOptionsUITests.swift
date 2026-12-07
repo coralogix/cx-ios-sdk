@@ -43,27 +43,28 @@ final class CrashOptionsUITests: CrashE2ETestCase {
         awaitCrashes(1)
     }
 
-    /// A crash skips the hybrid round trip: a hybrid beforeSend never sees it.
-    func testHybridCrash_isSentLive_withoutTheHybridBeforeSend() {
-        launch(["hooks": ["reset"], "hybridBeforeSend": true, "hybridEdit": true,
-                "actions": ["error:a live error", "hybridCrash"]])
+    /// A crash takes the hybrid round trip like any other event: it is sent as the wrapper's
+    /// beforeSend handed it back.
+    func testHybridCrash_isSentLive_asTheHybridBeforeSendEditedIt() {
+        let hybrid: [String: Any] = ["hybridBeforeSend": true, "hybridEdit": true]
+        launch(hybrid.merging(["hooks": ["reset"], "actions": ["hybridCrash"]]) { $1 })
         let crash = awaitCrashes(1)[0]
-        XCTAssertEqual(message(crash), "crash e2e: hybrid crash")
-        XCTAssertTrue(waitFor { self.endpoint.events.contains { self.message($0) == "edited in hybrid beforeSend" } },
-                      "control: the round trip edits a non-crash error")
-        relaunch(["hybridBeforeSend": true, "hybridEdit": true])
+        XCTAssertEqual(message(crash), "edited in hybrid beforeSend")
+        relaunch(hybrid)
         settle()
         XCTAssertEqual(endpoint.crashes.count, 1)
     }
 
-    func testExceptionInAHybridApp_isSentOnceByTheNextLaunch_withoutItsBeforeSend() {
+    func testExceptionInAHybridApp_isSentOnceByTheNextLaunch_asItsBeforeSendEditedIt() {
         let hybrid: [String: Any] = ["hybridBeforeSend": true, "hybridEdit": true]
         crash("exception", hybrid)
         relaunch(hybrid)
         let crash = awaitCrashes(1)[0]
-        XCTAssertEqual(message(crash), "NSInvalidArgumentException: crash e2e exception")
+        XCTAssertEqual(exceptionType(crash), "SIGABRT")
+        XCTAssertEqual(message(crash), "edited in hybrid beforeSend")
         settle()
         XCTAssertEqual(endpoint.crashes.count, 1)
+        XCTAssertTrue(storedCrashes().isEmpty)
     }
 
     func testException_isFiledUnderTheAppVersionItHappenedIn() {
