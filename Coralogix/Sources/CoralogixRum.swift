@@ -79,14 +79,14 @@ public class CoralogixRum {
     private let installedInstrumentationsLock = NSLock()
     private var installedInstrumentations: Set<CoralogixExporterOptions.InstrumentationType> = []
 
-    /// Which kind of session the SDK's `init` has reached. A sampled-out session's `init` is dropped
-    /// at export unless something is excluded from sampling, and sampling is re-rolled on every
-    /// rotation — so without a second `init` on the first rotation into a sampled-in session, a
-    /// process whose first session was sampled out would never report one. See `emitInitSpanOnRotation`.
-    /// `retired` is set by `shutdown()`, so a rotation callback already in flight can't send one.
-    internal enum InitSpanState { case pending, sentSampledOut, sentSampledIn, retired }
+    /// Whether the SDK's `init` may be sent. Every session gets its own (see `emitInitSpanOnRotation`):
+    /// `pending` until startup has a tracer to send it with, `active` from then on, and `retired` once
+    /// `shutdown()` has run, so a rotation callback already in flight can't send one.
+    internal enum InitSpanState { case pending, active, retired }
     internal let initSpanLock = NSLock()
     internal var initSpanState: InitSpanState = .pending
+    /// The session the last `init` was sent for, so a session never reports two.
+    internal var lastInitSessionId: String?
 
     /// Resets CX-35956 singleton state when tests reinitialize the SDK in-process without calling `shutdown()`.
     internal static func resetCustomTracerIssuanceForTesting() {
@@ -163,7 +163,7 @@ public class CoralogixRum {
         sessionManager.samplingReevaluationCallback = { [weak self] _, sampledIn in
             guard let self else { return }
             self.coralogixExporter?.updateSessionSampling(sampledIn: sampledIn)
-            self.emitInitSpanOnRotation(sampledIn: sampledIn)
+            self.emitInitSpanOnRotation()
 
             // Eligibility is re-resolved, not just reported. A session that rolled sampled-out
             // installed almost nothing; when a rotation rolls it sampled-in those instrumentations
