@@ -210,6 +210,25 @@ final class SampledOutExportTests: XCTestCase {
                        "The session that activity after idle started must report its own init.")
     }
 
+    func testRotatedSessionInit_reportsTheUserSetSinceStart_notThePreviousOne() throws {
+        let (rum, uploader) = try makeSampledInExporter()
+        defer { rum.shutdown() }
+        let sessionManager = try XCTUnwrap(rum.sessionManager)
+        let firstSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        rum.setUserContext(userContext: makeUser(email: "first@example.com"))
+        flush()
+
+        // The app switches user and starts a new session for them.
+        rum.setUserContext(userContext: makeUser(email: "second@example.com"))
+        rum.createNewSession()
+        let secondSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        flush()
+
+        XCTAssertEqual(initUserEmail(uploader, sessionId: firstSessionId), "first@example.com")
+        XCTAssertEqual(initUserEmail(uploader, sessionId: secondSessionId), "second@example.com",
+                       "The new session's init must report the current user, not the previous one.")
+    }
+
     func testRotationCallbackWithoutRotation_doesNotSendASecondInit() throws {
         let (rum, uploader) = try makeSampledInExporter()
         defer { rum.shutdown() }
@@ -281,6 +300,19 @@ final class SampledOutExportTests: XCTestCase {
 
     private func initSessionIds(_ uploader: CapturingSpanUploader) -> [String?] {
         uploader.cxRumPayloads().filter { internalEventName($0) == Keys.initKey.rawValue }.map(sessionId)
+    }
+
+    private func initUserEmail(_ uploader: CapturingSpanUploader, sessionId expected: String) -> String? {
+        let inits = uploader.cxRumPayloads().filter {
+            internalEventName($0) == Keys.initKey.rawValue && sessionId($0) == expected
+        }
+        XCTAssertEqual(inits.count, 1, "Session \(expected) must report exactly one init.")
+        let data = (inits.first?[Keys.internalContext.rawValue] as? [String: Any])?[Keys.data.rawValue] as? [String: Any]
+        return (data?[Keys.userContext.rawValue] as? [String: Any])?[Keys.userEmail.rawValue] as? String
+    }
+
+    private func makeUser(email: String) -> UserContext {
+        UserContext(userId: email, userName: "user", userEmail: email, userMetadata: [:])
     }
 
     /// Startup's init is still queued in the batch processor here, so it reaches the capturing uploader.
