@@ -203,6 +203,28 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertEqual(Self.hasRecording(of: log), true)
     }
 
+    /// CX-71266 G-FA1. The session list reads hasRecording off SNAPSHOT events only, so a short session whose
+    /// snapshots all left before replay's first upload looked unrecorded: RecordingStarted promotes the next event.
+    func testRecordingStarted_promotesTheNextEventToASnapshot_once() throws {
+        let (rum, uploader) = try start()
+        let sessionId = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+        func log(_ message: String) throws -> [String: Any] {
+            rum.log(severity: .info, message: message)
+            return try awaitEvent(rum, uploader, message) { Self.logMessage(of: $0) == message }
+        }
+        _ = try log("first") // the session's first event may be a natural snapshot
+        let plain = try log("plain")
+        CoralogixRum.publish(.recordingStarted(sessionId: sessionId))
+        CoralogixRum.drainBus()
+        let promoted = try log("promoted")
+        let after = try log("after")
+
+        XCTAssertNil(plain[Keys.isSnapshotEvent.rawValue], "fixture: a plain event is not a snapshot")
+        XCTAssertEqual(promoted[Keys.isSnapshotEvent.rawValue] as? Bool, true, "the event after RecordingStarted was not promoted")
+        XCTAssertEqual(Self.hasRecording(of: promoted), true)
+        XCTAssertNil(after[Keys.isSnapshotEvent.rawValue], "the promotion was not one-shot")
+    }
+
     /// RED-now (compile). A recording stop never clears the flag: only RecordingStarted touches it.
     func testRecordingStop_doesNotClearHasRecording() throws {
         let (rum, uploader) = try start()
