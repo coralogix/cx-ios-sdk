@@ -16,7 +16,9 @@ import Foundation
 /// RUM to replay messages. `domain` is the configured Coralogix domain's base URL.
 @_spi(RumBus) public enum RumToReplay: Sendable, Equatable {
     case currentState(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool, maskTag: String,
-                      publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
+                      publicKey: String, domain: String, proxyUrl: String?, applicationName: String,
+                      /// Replay drops records past sessionStartTime + this, since RUM rolls an over-age session only when it emits. Nil: an older RUM.
+                      maxSessionAgeMs: Int?)
     case sessionChanged(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool)
     case configUpdate(publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
     case shuttingDown
@@ -105,12 +107,14 @@ import Foundation
         switch (message, sticky) {
         case (.currentState, _):
             sticky = message
-        case let (.sessionChanged(id, start, kept, idle), .currentState(_, _, _, _, mask, key, domain, proxy, app)?):
+        case let (.sessionChanged(id, start, kept, idle), .currentState(_, _, _, _, mask, key, domain, proxy, app, maxAge)?):
             sticky = .currentState(sessionId: id, sessionStartTime: start, kept: kept, idle: idle, maskTag: mask,
-                                   publicKey: key, domain: domain, proxyUrl: proxy, applicationName: app)
-        case let (.configUpdate(key, domain, proxy, app), .currentState(id, start, kept, idle, mask, _, _, _, _)?):
+                                   publicKey: key, domain: domain, proxyUrl: proxy, applicationName: app,
+                                   maxSessionAgeMs: maxAge)
+        case let (.configUpdate(key, domain, proxy, app), .currentState(id, start, kept, idle, mask, _, _, _, _, maxAge)?):
             sticky = .currentState(sessionId: id, sessionStartTime: start, kept: kept, idle: idle, maskTag: mask,
-                                   publicKey: key, domain: domain, proxyUrl: proxy, applicationName: app)
+                                   publicKey: key, domain: domain, proxyUrl: proxy, applicationName: app,
+                                   maxSessionAgeMs: maxAge)
         case (.shuttingDown, _):
             sticky = nil
         default:

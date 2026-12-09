@@ -788,7 +788,7 @@ final class ReplayMessagesTests: XCTestCase {
         let rec = Recorded()
         subscriptions.append(CoralogixRum.subscribe { rec.add($0) })
         CoralogixRum.drainBus()
-        guard case let .currentState(_, _, _, _, tag, _, _, _, _)? = rec.messages.first else {
+        guard case let .currentState(_, _, _, _, tag, _, _, _, _, _)? = rec.messages.first else {
             return XCTFail("expected CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(tag, RumBus.maskTag)

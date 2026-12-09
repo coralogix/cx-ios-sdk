@@ -38,7 +38,8 @@ extension CoralogixRum {
                                                    publicKey: config.publicKey,
                                                    domain: config.domain,
                                                    proxyUrl: config.proxyUrl,
-                                                   applicationName: config.applicationName))
+                                                   applicationName: config.applicationName,
+                                                   maxSessionAgeMs: Int(SessionManager.maxSessionAge * 1000)))
         }, changed: { [weak self] session in
             self?.publishToBus(.sessionChanged(sessionId: session.sessionId,
                                                sessionStartTime: Self.wholeSecondMillis(session.creationDate),

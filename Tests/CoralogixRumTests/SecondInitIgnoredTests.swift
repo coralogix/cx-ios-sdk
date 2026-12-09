@@ -384,7 +384,7 @@ final class SecondInitIgnoredTests: XCTestCase {
         let rec = BusRecorder()
         subscriptions.append(CoralogixRum.subscribe { rec.record($0) })
         CoralogixRum.drainBus()
-        guard case let .currentState(_, _, _, _, _, _, _, _, app)? = rec.messages.first else {
+        guard case let .currentState(_, _, _, _, _, _, _, _, app, _)? = rec.messages.first else {
             return XCTFail("the bus still reports the dropped instance: \(rec.messages)")
         }
         XCTAssertEqual(app, "Dropped")

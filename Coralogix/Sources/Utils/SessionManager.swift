@@ -96,6 +96,8 @@ public class SessionManager {
     /// from here — even if more than one rotation happened while it was in flight.
     private var endedSessions: [SessionStamp] = []
     private static let endedSessionsKept = 8
+    /// A session this old (seconds) rolls on the next activity; replay gets it in CurrentState.
+    internal static let maxSessionAge: TimeInterval = 3600
 
     /// What a span made in one session records about it: identity, sampling decision, the session before
     /// it (`prev_*`) and the view. Taken under `sessionLock` in one step, so no part of it can come from
@@ -808,13 +810,12 @@ public class SessionManager {
         
         let dateFromInterval = Date(timeIntervalSince1970: timeInterval)
         let currentDate = Date()
-        let hourInSeconds: TimeInterval = 3600  // Number of seconds in an hour
 
         // Calculate the difference in seconds between the current date and the date from the interval
         let timeDifference = currentDate.timeIntervalSince(dateFromInterval)
 
-        // Check if this difference is at least an hour
-        return timeDifference >= hourInSeconds
+        // Check if this difference is at least the max session age
+        return timeDifference >= Self.maxSessionAge
     }
     
     /// Captured callback references + the new session id from a rotation that

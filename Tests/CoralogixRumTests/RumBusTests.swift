@@ -13,7 +13,8 @@
 //    enum RumBusRecordingState: String, Sendable, Equatable { case start, stop }
 //    enum RumToReplay: Sendable, Equatable {
 //        case currentState(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool, maskTag: String,
-//                          publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
+//                          publicKey: String, domain: String, proxyUrl: String?, applicationName: String,
+//                          maxSessionAgeMs: Int?)   // RUM always fills it; nil models an older RUM
 //        case sessionChanged(sessionId: String, sessionStartTime: Int, kept: Bool, idle: Bool)
 //        case configUpdate(publicKey: String, domain: String, proxyUrl: String?, applicationName: String)
 //        case shuttingDown
@@ -115,7 +116,7 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
 
         XCTAssertEqual(rec.messages.count, 1, "exactly the sticky CurrentState: \(rec.messages)")
-        guard case let .currentState(id, start, kept, idle, maskTag, key, domain, proxy, app)? = rec.messages.first else {
+        guard case let .currentState(id, start, kept, idle, maskTag, key, domain, proxy, app, _)? = rec.messages.first else {
             return XCTFail("first message must be CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(id, sm.currentSessionId)
@@ -130,6 +131,29 @@ final class RumBusTests: XCTestCase {
         XCTAssertEqual(app, "TestApp")
     }
 
+    /// C-BUS-5. Every CurrentState carries RUM's max session age (1 h in ms): on init, and on the sticky one a
+    /// late subscriber gets after SessionChanged and ConfigUpdate merged into it.
+    func testCurrentState_carriesMaxSessionAge_alsoAfterStickyMerges() {
+        let rum = CoralogixRum(options: Self.options())
+        defer { rum.shutdown() }
+        let rec = subscribe()
+        CoralogixRum.drainBus()
+        guard case let .currentState(_, _, _, _, _, _, _, _, _, maxAge)? = rec.messages.first else {
+            return XCTFail("first message must be CurrentState, got \(rec.messages)")
+        }
+        XCTAssertEqual(maxAge, 3_600_000)
+
+        rum.createNewSession()
+        rum.setApplicationContext(application: "Renamed", version: "2.0")
+        let late = subscribe()
+        CoralogixRum.drainBus()
+        guard case let .currentState(_, _, _, _, _, _, _, _, app, lateMaxAge)? = late.messages.first else {
+            return XCTFail("expected CurrentState, got \(late.messages)")
+        }
+        XCTAssertEqual(app, "Renamed", "fixture: ConfigUpdate merged into the sticky state")
+        XCTAssertEqual(lateMaxAge, 3_600_000, "the sticky merges keep the max age")
+    }
+
     /// RED-now. A configured proxy, another domain and key reach replay as configured.
     func testCurrentState_carriesTheConfiguredProxyDomainAndKey() {
         let options = CoralogixExporterOptions(coralogixDomain: .EU2, environment: "test", application: "ProxyApp",
@@ -141,7 +165,7 @@ final class RumBusTests: XCTestCase {
         let rec = subscribe()
         CoralogixRum.drainBus()
 
-        guard case let .currentState(_, _, _, _, _, key, domain, proxy, app)? = rec.messages.first else {
+        guard case let .currentState(_, _, _, _, _, key, domain, proxy, app, _)? = rec.messages.first else {
             return XCTFail("first message must be CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(key, "proxy-key")
@@ -162,7 +186,7 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
 
         XCTAssertEqual(rec.messages.count, 1, "init delivers CurrentState only: \(rec.messages)")
-        guard case let .currentState(id, _, _, _, maskTag, key, _, _, _)? = rec.messages.first else {
+        guard case let .currentState(id, _, _, _, maskTag, key, _, _, _, _)? = rec.messages.first else {
             return XCTFail("first message after init must be CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(id, sm.currentSessionId)
@@ -200,7 +224,7 @@ final class RumBusTests: XCTestCase {
         let late1 = subscribe()
         CoralogixRum.drainBus()
         XCTAssertEqual(late1.messages.count, 1, "\(late1.messages)")
-        guard case let .currentState(id1, start1, kept1, idle1, _, _, _, _, _)? = late1.messages.first else {
+        guard case let .currentState(id1, start1, kept1, idle1, _, _, _, _, _, _)? = late1.messages.first else {
             return XCTFail("expected CurrentState, got \(late1.messages)")
         }
         XCTAssertEqual(id1, sm.currentSessionId)
@@ -215,7 +239,7 @@ final class RumBusTests: XCTestCase {
         let late2 = subscribe()
         CoralogixRum.drainBus()
         XCTAssertEqual(late2.messages.count, 1, "\(late2.messages)")
-        guard case let .currentState(id2, start2, kept2, idle2, _, _, _, _, _)? = late2.messages.first else {
+        guard case let .currentState(id2, start2, kept2, idle2, _, _, _, _, _, _)? = late2.messages.first else {
             return XCTFail("expected CurrentState, got \(late2.messages)")
         }
         XCTAssertEqual(id2, sm.currentSessionId)
@@ -238,7 +262,7 @@ final class RumBusTests: XCTestCase {
 
         XCTAssertEqual(sm.currentSessionId, id, "subscribing must not rotate")
         XCTAssertEqual(rec.messages.count, 1, "exactly one CurrentState: \(rec.messages)")
-        guard case let .currentState(sid, _, _, _, _, _, _, _, _)? = rec.messages.first else {
+        guard case let .currentState(sid, _, _, _, _, _, _, _, _, _)? = rec.messages.first else {
             return XCTFail("expected CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(sid, id)
@@ -261,7 +285,7 @@ final class RumBusTests: XCTestCase {
 
         let late = subscribe()
         CoralogixRum.drainBus()
-        guard case let .currentState(_, _, _, _, _, key, _, _, app)? = late.messages.first else {
+        guard case let .currentState(_, _, _, _, _, key, _, _, app, _)? = late.messages.first else {
             return XCTFail("expected CurrentState, got \(late.messages)")
         }
         XCTAssertEqual(app, "Renamed", "the sticky state follows the change")
@@ -329,7 +353,7 @@ final class RumBusTests: XCTestCase {
         defer { rum.shutdown() }
         let rec = subscribe()
         CoralogixRum.drainBus()
-        guard case let .currentState(_, _, kept, _, _, _, _, _, _)? = rec.messages.first else {
+        guard case let .currentState(_, _, kept, _, _, _, _, _, _, _)? = rec.messages.first else {
             return XCTFail("first message must be CurrentState, got \(rec.messages)")
         }
         XCTAssertFalse(kept, "sample rate 0: the first session is sampled out")
@@ -359,7 +383,7 @@ final class RumBusTests: XCTestCase {
                                    sessionManager: sm)
             let rec = subscribe()
             CoralogixRum.drainBus()
-            guard case let .currentState(_, _, kept, _, _, _, _, _, _)? = rec.messages.first else {
+            guard case let .currentState(_, _, kept, _, _, _, _, _, _, _)? = rec.messages.first else {
                 rum.shutdown()
                 return XCTFail("first message must be CurrentState, got \(rec.messages)")
             }
@@ -524,7 +548,7 @@ final class RumBusTests: XCTestCase {
 
         let late = subscribe()
         CoralogixRum.drainBus()
-        guard case let .currentState(id, _, _, idle, _, _, _, _, _)? = late.messages.first else {
+        guard case let .currentState(id, _, _, idle, _, _, _, _, _, _)? = late.messages.first else {
             return XCTFail("expected CurrentState, got \(late.messages)")
         }
         XCTAssertEqual(id, sm.currentSessionId)
@@ -713,7 +737,7 @@ final class RumBusTests: XCTestCase {
         CoralogixRum.drainBus()
 
         XCTAssertEqual(rec.messages.count, 1, "\(rec.messages)")
-        guard case let .currentState(id, _, _, _, _, _, _, _, app)? = rec.messages.first else {
+        guard case let .currentState(id, _, _, _, _, _, _, _, app, _)? = rec.messages.first else {
             return XCTFail("every init sends CurrentState, got \(rec.messages)")
         }
         XCTAssertEqual(id, sm2.currentSessionId)
@@ -902,7 +926,7 @@ final class RumBusTests: XCTestCase {
 
         let rec = subscribe()
         CoralogixRum.drainBus()
-        guard case let .currentState(id, start, _, _, _, _, _, _, _)? = rec.all.first else {
+        guard case let .currentState(id, start, _, _, _, _, _, _, _, _)? = rec.all.first else {
             return XCTFail("first message must be CurrentState, got \(rec.all)")
         }
         XCTAssertEqual(id, sessionId, "Precondition: CurrentState is the live session")
@@ -1062,7 +1086,7 @@ final class RumBusTests: XCTestCase {
         guard rec.messages.count == 3 else { return XCTFail("expected CurrentState, ShuttingDown, CurrentState: \(rec.messages)") }
         guard case .currentState? = rec.messages.first else { return XCTFail("\(rec.messages)") }
         XCTAssertEqual(rec.messages[1], .shuttingDown)
-        guard case let .currentState(id, start, kept, idle, maskTag, key, domain, proxy, app) = rec.messages[2] else {
+        guard case let .currentState(id, start, kept, idle, maskTag, key, domain, proxy, app, _) = rec.messages[2] else {
             return XCTFail("re-init sends CurrentState to an existing subscriber, got \(rec.messages[2])")
         }
         XCTAssertEqual(id, sm2.currentSessionId)
