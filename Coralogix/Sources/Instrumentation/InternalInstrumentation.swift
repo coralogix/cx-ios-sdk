@@ -52,6 +52,12 @@ extension CoralogixRum {
         let span = makeSpan(event: .internalKey, source: nil, severity: .info)
         let sessionId = (span as? any ReadableSpan)?.toSpanData().attributes[Keys.sessionId.rawValue]?.description
 
+        // Only with no session metadata. Not sent: the exporter drops every event without a session.
+        guard let sessionId else {
+            Log.w("[InternalInstrumentation] init not sent: no session to report it in")
+            return
+        }
+
         self.initSpanLock.lock()
         let send = self.initSpanState == .active && sessionId != self.lastInitSessionId
         if send {

@@ -229,6 +229,31 @@ final class SampledOutExportTests: XCTestCase {
                        "The new session's init must report the current user, not the previous one.")
     }
 
+    func testRotationLandingBeforeAnotherRotationsInit_sendsOneInitForTheLiveSession() throws {
+        let (rum, uploader) = try makeSampledInExporter()
+        defer { rum.shutdown() }
+        let sessionManager = try XCTUnwrap(rum.sessionManager)
+        let firstSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+
+        // The session-changed callback fires before the one that sends init, so a rotation started
+        // from it lands after the outer rotation announced its session and before that one's init.
+        let replayCallback = sessionManager.sessionChangedCallback
+        var rotatedFromCallback = false
+        sessionManager.sessionChangedCallback = { sessionId in
+            replayCallback?(sessionId)
+            guard !rotatedFromCallback else { return }
+            rotatedFromCallback = true
+            rum.createNewSession()
+        }
+        rum.createNewSession()
+        let liveSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        flush()
+
+        XCTAssertTrue(rotatedFromCallback, "Precondition: a second rotation landed inside the first.")
+        XCTAssertEqual(initSessionIds(uploader), [firstSessionId, liveSessionId],
+                       "The init goes to the session its span is stamped with, once, not to the one the outer rotation announced.")
+    }
+
     func testRotationCallbackWithoutRotation_doesNotSendASecondInit() throws {
         let (rum, uploader) = try makeSampledInExporter()
         defer { rum.shutdown() }
