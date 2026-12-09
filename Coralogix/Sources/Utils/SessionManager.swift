@@ -552,6 +552,9 @@ public class SessionManager {
         afterRecordedSessionRead?()
         let changed = isLive && !_hasRecording
         if isLive { _hasRecording = true }
+        // CX-71266 G-FA1: the session list reads hasRecording off snapshot events only, so the next event is one
+        // (a nil throttle promotes it, as on rotation).
+        if changed { lastSnapshotEventTime = nil }
         sessionLock.unlock()
         if changed { notifyCountersChanged() }
     }
