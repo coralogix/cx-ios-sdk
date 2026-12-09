@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.27.0] - 2026-12-09
+
+### Added
+- The SDK's `init` event is now sent for every session, including the new session that starts after inactivity, after the maximum session duration, or on `createNewSession()`, not only the first session after the SDK starts.
+
 ## [2.26.4] - 2026-12-07
 
 ### Fixed
