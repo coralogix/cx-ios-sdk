@@ -131,7 +131,7 @@ final class SampledOutExportTests: XCTestCase {
                        "The sampled-out session's init still uploads, and the sampled-in session gets its own.")
     }
 
-    func testRepeatedRotations_afterSampledOutStart_uploadOnlyOneSampledInInit() throws {
+    func testRepeatedRotations_afterSampledOutStart_uploadAnInitForEverySampledInSession() throws {
         let (rum, _, uploader) = try makeSampledOutExporter(exclude: [])
         defer { rum.shutdown() }
         let sessionManager = try XCTUnwrap(rum.sessionManager)
@@ -143,27 +143,117 @@ final class SampledOutExportTests: XCTestCase {
         rum.createNewSession()
         sessionManager.samplingRoller = { true }
         rum.createNewSession()
+        let secondSampledInSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
         flush()
 
-        XCTAssertEqual(initSessionIds(uploader), [firstSampledInSessionId],
-                       "Only the first sampled-in session sends init; later ones must not repeat it.")
+        XCTAssertEqual(initSessionIds(uploader), [firstSampledInSessionId, secondSampledInSessionId],
+                       "Every sampled-in session reports its own init; the sampled-out one in between is dropped.")
     }
 
-    func testSampledInStart_rotationsDoNotUploadAnotherInit() throws {
-        let rum = CoralogixRum(options: makeSamplingOptions(sampleRate: 100, exclude: []))
+    func testSampledInStart_everyRotationUploadsItsOwnInit() throws {
+        let (rum, uploader) = try makeSampledInExporter()
         defer { rum.shutdown() }
-        let exporter = try XCTUnwrap(rum.coralogixExporter)
-        let uploader = CapturingSpanUploader()
-        exporter.spanUploader = uploader
         let sessionManager = try XCTUnwrap(rum.sessionManager)
         let firstSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
 
         rum.createNewSession()
+        let secondSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
         rum.createNewSession()
+        let thirdSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        flush()
+
+        XCTAssertEqual(initSessionIds(uploader), [firstSessionId, secondSessionId, thirdSessionId],
+                       "Each session must report init once, under its own id.")
+    }
+
+    func testMaxSessionDurationRotation_uploadsInitForTheNewSession() throws {
+        let (rum, uploader) = try makeSampledInExporter()
+        defer { rum.shutdown() }
+        let sessionManager = try XCTUnwrap(rum.sessionManager)
+        let firstSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        var metadata = try XCTUnwrap(sessionManager.sessionMetadata)
+        metadata.sessionCreationDate = Date().addingTimeInterval(-3601).timeIntervalSince1970
+        sessionManager.sessionMetadata = metadata
+
+        let rotatedSessionId = try XCTUnwrap(sessionManager.getSessionMetadata()?.sessionId)
+        XCTAssertNotEqual(rotatedSessionId, firstSessionId, "Precondition: the hour-old session rotated.")
+        flush()
+
+        XCTAssertEqual(initSessionIds(uploader), [firstSessionId, rotatedSessionId],
+                       "The session the maximum duration started must report its own init.")
+    }
+
+    func testIdleTimeoutRotation_uploadsInitForTheNewSession() throws {
+        let (rum, uploader) = try makeSampledInExporter()
+        defer { rum.shutdown() }
+        let sessionManager = try XCTUnwrap(rum.sessionManager)
+        let firstSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+
+        sessionManager.lastActivity = Date().addingTimeInterval(-16 * 60)
+        sessionManager.updateActivityTime()
+        let resumedSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        XCTAssertNotEqual(resumedSessionId, firstSessionId, "Precondition: activity after idle rotated the session.")
+        flush()
+
+        XCTAssertEqual(initSessionIds(uploader), [firstSessionId, resumedSessionId],
+                       "The session that activity after idle started must report its own init.")
+    }
+
+    func testRotatedSessionInit_reportsTheUserSetSinceStart_notThePreviousOne() throws {
+        let (rum, uploader) = try makeSampledInExporter()
+        defer { rum.shutdown() }
+        let sessionManager = try XCTUnwrap(rum.sessionManager)
+        let firstSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        rum.setUserContext(userContext: makeUser(email: "first@example.com"))
+        flush()
+
+        // The app switches user and starts a new session for them.
+        rum.setUserContext(userContext: makeUser(email: "second@example.com"))
+        rum.createNewSession()
+        let secondSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        flush()
+
+        XCTAssertEqual(initUserEmail(uploader, sessionId: firstSessionId), "first@example.com")
+        XCTAssertEqual(initUserEmail(uploader, sessionId: secondSessionId), "second@example.com",
+                       "The new session's init must report the current user, not the previous one.")
+    }
+
+    func testRotationLandingBeforeAnotherRotationsInit_sendsOneInitForTheLiveSession() throws {
+        let (rum, uploader) = try makeSampledInExporter()
+        defer { rum.shutdown() }
+        let sessionManager = try XCTUnwrap(rum.sessionManager)
+        let firstSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+
+        // The session-ended callback fires before the one that sends init, so a rotation started
+        // from it lands after the outer rotation announced its session and before that one's init.
+        let endedCallback = sessionManager.sessionEndedCallback
+        var rotatedFromCallback = false
+        sessionManager.sessionEndedCallback = {
+            endedCallback?()
+            guard !rotatedFromCallback else { return }
+            rotatedFromCallback = true
+            rum.createNewSession()
+        }
+        rum.createNewSession()
+        let liveSessionId = try XCTUnwrap(sessionManager.sessionMetadata?.sessionId)
+        flush()
+
+        XCTAssertTrue(rotatedFromCallback, "Precondition: a second rotation landed inside the first.")
+        XCTAssertEqual(initSessionIds(uploader), [firstSessionId, liveSessionId],
+                       "The init goes to the session its span is stamped with, once, not to the one the outer rotation announced.")
+    }
+
+    func testRotationCallbackWithoutRotation_doesNotSendASecondInit() throws {
+        let (rum, uploader) = try makeSampledInExporter()
+        defer { rum.shutdown() }
+        let firstSessionId = try XCTUnwrap(rum.sessionManager?.sessionMetadata?.sessionId)
+
+        // A late or repeated callback for a session that already reported init.
+        rum.emitInitSpanOnRotation()
         flush()
 
         XCTAssertEqual(initSessionIds(uploader), [firstSessionId],
-                       "A process whose first session was sampled in already reported init; rotations must not resend it.")
+                       "A session must never report init twice.")
     }
 
     func testRotationWhileIdle_leavesInitForTheRotationThatEndsTheIdle() throws {
@@ -186,14 +276,15 @@ final class SampledOutExportTests: XCTestCase {
 
     func testRotationAfterShutdown_doesNotSendInit() throws {
         let (rum, _, _) = try makeSampledOutExporter(exclude: [])
-        XCTAssertEqual(rum.initSpanState, .sentSampledOut, "Precondition: only a sampled-out init was sent.")
+        XCTAssertEqual(rum.initSpanState, .active, "Precondition: startup sent its init.")
+        let startupInitSessionId = rum.lastInitSessionId
 
         rum.shutdown()
         // A rotation callback captured before shutdown cleared it.
-        rum.emitInitSpanOnRotation(sampledIn: true)
+        rum.emitInitSpanOnRotation()
 
-        XCTAssertEqual(rum.initSpanState, .retired,
-                       "After shutdown no rotation may claim the init.")
+        XCTAssertEqual(rum.initSpanState, .retired, "After shutdown no rotation may send an init.")
+        XCTAssertEqual(rum.lastInitSessionId, startupInitSessionId, "No init may be claimed after shutdown.")
     }
 
     // MARK: - Navigation and life-cycle categories
@@ -223,6 +314,28 @@ final class SampledOutExportTests: XCTestCase {
 
     private func initSessionIds(_ uploader: CapturingSpanUploader) -> [String?] {
         uploader.cxRumPayloads().filter { internalEventName($0) == Keys.initKey.rawValue }.map(sessionId)
+    }
+
+    private func initUserEmail(_ uploader: CapturingSpanUploader, sessionId expected: String) -> String? {
+        let inits = uploader.cxRumPayloads().filter {
+            internalEventName($0) == Keys.initKey.rawValue && sessionId($0) == expected
+        }
+        XCTAssertEqual(inits.count, 1, "Session \(expected) must report exactly one init.")
+        let data = (inits.first?[Keys.internalContext.rawValue] as? [String: Any])?[Keys.data.rawValue] as? [String: Any]
+        return (data?[Keys.userContext.rawValue] as? [String: Any])?[Keys.userEmail.rawValue] as? String
+    }
+
+    private func makeUser(email: String) -> UserContext {
+        UserContext(userId: email, userName: "user", userEmail: email, userMetadata: [:])
+    }
+
+    /// Startup's init is still queued in the batch processor here, so it reaches the capturing uploader.
+    private func makeSampledInExporter() throws -> (CoralogixRum, CapturingSpanUploader) {
+        let rum = CoralogixRum(options: makeSamplingOptions(sampleRate: 100, exclude: []))
+        let exporter = try XCTUnwrap(rum.coralogixExporter)
+        let uploader = CapturingSpanUploader()
+        exporter.spanUploader = uploader
+        return (rum, uploader)
     }
 
     private func makeSampledOutExporter(exclude: Set<ExcludableInstrumentation>) throws

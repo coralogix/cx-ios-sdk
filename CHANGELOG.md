@@ -29,6 +29,11 @@ omitted; the focus here is user-facing behavior changes.
 ### Fixed
 - When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
 
+## [2.27.0] - 2026-12-09
+
+### Added
+- The SDK's `init` event is now sent for every session, including the new session that starts after inactivity, after the maximum session duration, or on `createNewSession()`, not only the first session after the SDK starts.
+
 ## [2.26.4] - 2026-12-07
 
 ### Fixed
