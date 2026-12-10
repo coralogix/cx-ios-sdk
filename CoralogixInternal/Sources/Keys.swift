@@ -21,6 +21,7 @@ public enum Keys: String {
     case errorContext = "error_context"
     case sdkVersion = "sdk_version"
     case nativeVersion = "native_version"
+    case frameworkVersion = "framework_version"
     case sessionId = "session_id"
     case sessionCreationDate = "session_creation_date"
     // Crash context written into each PLCrashReporter report; mirrors CRXCrashContext.h.
