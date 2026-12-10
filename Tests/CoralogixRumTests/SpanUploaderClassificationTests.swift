@@ -165,4 +165,99 @@ final class SpanUploaderClassificationTests: XCTestCase {
         XCTAssertFalse(result.countsAsFailedUpload)
         XCTAssertEqual(result.resultCode, .failure)
     }
+
+    // MARK: - Cancelling
+
+    func test_cancellingOneKind_leavesTheOtherKindsRequestToFinish() {
+        let wasInitialized = CoralogixRum.isInitialized
+        CoralogixRum.isInitialized = true
+        defer {
+            CoralogixRum.isInitialized = wasInitialized
+            HoldingURLProtocol.answerAll(200)
+        }
+        let cases: [(cancelled: SpanUploadKind, kept: SpanUploadKind)] = [(.storedCrash, .heldEvents), (.heldEvents, .storedCrash)]
+        for (cancelled, kept) in cases {
+            let uploader = SpanUploader(options: CoralogixExporterOptions(coralogixDomain: .EU2,
+                                                                          userContext: nil,
+                                                                          environment: "test",
+                                                                          application: "app",
+                                                                          version: "1.0",
+                                                                          publicKey: "key"))
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [HoldingURLProtocol.self]
+            uploader.storedCrashSession = URLSession(configuration: configuration)
+
+            let cancelledDone = expectation(description: "\(cancelled) answered")
+            let keptDone = expectation(description: "\(kept) answered")
+            var cancelledResult: SpanUploadResult?
+            var keptResult: SpanUploadResult?
+            DispatchQueue.global().async {
+                cancelledResult = uploader.upload([["k": "v"]], endPoint: self.url.absoluteString, kind: cancelled)
+                cancelledDone.fulfill()
+            }
+            DispatchQueue.global().async {
+                keptResult = uploader.upload([["k": "v"]], endPoint: self.url.absoluteString, kind: kept)
+                keptDone.fulfill()
+            }
+            XCTAssertTrue(HoldingURLProtocol.waitForHeld(2, timeout: 5), "both requests in flight")
+
+            switch cancelled {
+            case .storedCrash: uploader.cancelStoredCrashUploads()
+            case .heldEvents: uploader.cancelHeldEventUploads()
+            case .live: XCTFail("not a cancellable kind")
+            }
+            wait(for: [cancelledDone], timeout: 5)
+            XCTAssertEqual(cancelledResult?.disposition, .notAttempted, "\(cancelled) is cancelled")
+            XCTAssertNil(keptResult, "\(kept) is still in flight")
+
+            HoldingURLProtocol.answerAll(200)
+            wait(for: [keptDone], timeout: 5)
+            XCTAssertEqual(keptResult?.disposition, .delivered, "\(kept) gets its answer")
+        }
+    }
+}
+
+/// Holds each request until the test answers it; a cancelled one is let go.
+private final class HoldingURLProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var held: [HoldingURLProtocol] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        Self.held.append(self)
+        Self.lock.unlock()
+    }
+
+    override func stopLoading() {
+        Self.lock.lock()
+        Self.held.removeAll { $0 === self }
+        Self.lock.unlock()
+    }
+
+    static func waitForHeld(_ count: Int, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let enough = held.count >= count
+            lock.unlock()
+            if enough { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return false
+    }
+
+    static func answerAll(_ status: Int) {
+        lock.lock()
+        let all = held
+        held = []
+        lock.unlock()
+        for request in all {
+            let response = HTTPURLResponse(url: request.request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+            request.client?.urlProtocol(request, didReceive: response, cacheStoragePolicy: .notAllowed)
+            request.client?.urlProtocolDidFinishLoading(request)
+        }
+    }
 }

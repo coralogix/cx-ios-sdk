@@ -238,10 +238,9 @@ final class ErrorOnlyBuffer {
         Ownership.adopted = Ownership.adopted.filter { $0.value != owner }
     }
 
-    /// Whether another buffer of this process still has `metadata`'s session.
-    private func isOwnedElsewhere(_ metadata: Metadata) -> Bool {
-        Ownership.lock.lock()
-        defer { Ownership.lock.unlock() }
+    /// Whether another buffer of this process still has `metadata`'s session. Called with
+    /// `Ownership.lock` held.
+    private func isOwnedElsewhereLocked(_ metadata: Metadata) -> Bool {
         let holder = Ownership.adopted[metadata.sessionId]
         return (metadata.owner != owner && Ownership.liveOwners.contains(metadata.owner))
             || (holder != nil && holder != owner)
@@ -673,6 +672,10 @@ final class ErrorOnlyBuffer {
     func adoptLeftovers(crashedSessionIds: Set<String>?) -> [String] {
         lock.lock()
         defer { lock.unlock() }
+        // Held throughout, so of two instances adopting at once only one reads, trims and claims
+        // a session: the other sees it claimed, and deletes none of its files.
+        Ownership.lock.lock()
+        defer { Ownership.lock.unlock() }
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let now = clock.now()
         let crashToCome = { (sessionId: String) in crashedSessionIds?.contains(sessionId) ?? true }
@@ -683,7 +686,7 @@ final class ErrorOnlyBuffer {
                 try? FileManager.default.removeItem(at: url)
                 continue
             }
-            guard metadata.owner != owner, sessions[metadata.sessionId] == nil, !isOwnedElsewhere(metadata) else { continue }
+            guard metadata.owner != owner, sessions[metadata.sessionId] == nil, !isOwnedElsewhereLocked(metadata) else { continue }
             let waitsForCrash = crashToCome(metadata.sessionId)
             // A session that had its error and waits on its crash is kept even with nothing left to
             // send: it is the mark that sends that crash with hasError. With no crash to come, one
@@ -712,15 +715,11 @@ final class ErrorOnlyBuffer {
             }
             withinCount.append(metadata)
         }
-        // Claimed in one step, so of two instances adopting at once only one takes a session.
-        Ownership.lock.lock()
         let adopted = keepWithinLeftoverBudgetLocked(withinCount, crashedSessionIds: crashedSessionIds)
-            .filter { Ownership.adopted[$0.sessionId] == nil }
         for metadata in adopted {
             sessions[metadata.sessionId] = Session(metadata: metadata, saved: metadata)
             Ownership.adopted[metadata.sessionId] = owner
         }
-        Ownership.lock.unlock()
         // Events files whose metadata is gone can never be attributed.
         for url in files where url.pathExtension == Self.eventsExtension {
             let id = url.deletingPathExtension().lastPathComponent
