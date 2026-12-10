@@ -1,7 +1,7 @@
 Pod::Spec.new do |spec|
 
   spec.name         = "SessionReplay"
-  spec.version      = "2.27.0"
+  spec.version      = "2.27.1"
   spec.summary      = "Coralogix Session-Replay pod for iOS."
 
   spec.description  = <<-DESC
@@ -24,7 +24,7 @@ Pod::Spec.new do |spec|
 
   spec.source_files  = 'SessionReplay/Sources/**/*.swift'
   spec.resource_bundles = { 'SessionReplayPrivacy' => ['SessionReplay/Sources/PrivacyInfo.xcprivacy'] }
-  spec.dependency 'CoralogixInternal', '2.27.0'
+  spec.dependency 'CoralogixInternal', '2.27.1'
   
     spec.test_spec 'Tests' do |test|
         test.source_files = 'Tests/SessionReplayTests/**/*.swift'

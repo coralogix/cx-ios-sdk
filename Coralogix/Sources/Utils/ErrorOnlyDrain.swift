@@ -77,14 +77,15 @@ final class ErrorOnlyDrain {
         }
     }
 
-    /// Ends the drain for this SDK instance, cancelling the request in flight. What is left stays
-    /// on disk for a later launch.
-    func stop() {
-        cancelUpload()
+    /// Ends the drain for this SDK instance. A request in flight is let finish and recorded: it may
+    /// already have reached the endpoint, and cancelled it would be sent again by a later instance.
+    /// What is left stays on disk for a later launch. `then` runs once the drain has stopped.
+    func stop(then: @escaping () -> Void = {}) {
         enqueue {
             self.stopped = true
             self.waiting = []
             if let pass = self.pass { self.end(pass) }
+            then()
         }
     }
 

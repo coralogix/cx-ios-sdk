@@ -152,7 +152,7 @@ final class ErrorOnlyExportTests: XCTestCase {
         exporter.errorOnlyDrain.waitUntilSettled()
 
         let carrying = uploader.requests.filter { labels(of: $0.events).contains("the-error") }
-        XCTAssertEqual(carrying.map(\.kind), [.storedCrash], "Sent once, by the drain, not live.")
+        XCTAssertEqual(carrying.map(\.kind), [.heldEvents], "Sent once, by the drain, not live.")
         XCTAssertEqual(labels(of: carrying.first?.events ?? []).filter { $0.hasPrefix("held") || $0 == "the-error" },
                        ["held-1", "held-2", "the-error"], "In the same request as what was held, last.")
         let error = try XCTUnwrap(carrying.first?.events.map(cxRum).first { message($0) == "the-error" })
@@ -170,6 +170,7 @@ final class ErrorOnlyExportTests: XCTestCase {
                        "The error is not sent live, where nothing would retry it.")
 
         let sessionId = try XCTUnwrap(exporter.getSessionManager().currentSessionId)
+        exporter.errorOnlyBuffer.relinquish()  // the launch ends
         let nextLaunch = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
         XCTAssertEqual(nextLaunch.adoptLeftovers(crashedSessionIds: []), [sessionId], "On disk, the session had its error.")
         XCTAssertEqual(nextLaunch.metadata(of: sessionId)?.holdsDeliveredError, false,
@@ -196,6 +197,7 @@ final class ErrorOnlyExportTests: XCTestCase {
                        "Not sent live, where nothing would retry it.")
         XCTAssertEqual(answers.value, 1, "Its stored copy is told it needs no second send.")
         let sessionId = try XCTUnwrap(exporter.getSessionManager().currentSessionId)
+        exporter.errorOnlyBuffer.relinquish()  // the launch ends
         let nextLaunch = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
         XCTAssertEqual(nextLaunch.adoptLeftovers(crashedSessionIds: []), [sessionId])
         XCTAssertEqual(nextLaunch.metadata(of: sessionId)?.holdsDeliveredError, true,
@@ -243,9 +245,10 @@ final class ErrorOnlyExportTests: XCTestCase {
     func testAReactNativeFatalAwaitingItsDelivery_isLeftOutOfItsSessionsHeldEvents() throws {
         let (exporter, uploader, _) = try exportReactNativeFatalAfterAHeldEvent()
 
-        XCTAssertTrue(uploader.requests.contains { $0.kind == .storedCrash && labels(of: $0.events) == ["held"] },
+        XCTAssertTrue(uploader.requests.contains { $0.kind == .heldEvents && labels(of: $0.events) == ["held"] },
                       "Its session had its error: what it held drains, without the fatal.")
         let sessionId = try XCTUnwrap(exporter.getSessionManager().currentSessionId)
+        exporter.errorOnlyBuffer.relinquish()  // the launch ends
         let nextLaunch = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
         XCTAssertEqual(nextLaunch.adoptLeftovers(crashedSessionIds: [sessionId]), [sessionId])
         let chunk = try XCTUnwrap(nextLaunch.nextChunk(of: sessionId, maxEvents: 500, maxBytes: ErrorOnlyDrain.maxBytesPerRequest))
@@ -267,7 +270,7 @@ final class ErrorOnlyExportTests: XCTestCase {
         }
         exporter.errorOnlyDrain.waitUntilSettled()
 
-        XCTAssertTrue(uploader.requests.contains { $0.kind == .storedCrash && labels(of: $0.events).suffix(2) == ["held", "anr"] },
+        XCTAssertTrue(uploader.requests.contains { $0.kind == .heldEvents && labels(of: $0.events).suffix(2) == ["held", "anr"] },
                       "Sent with its session's held events.")
         XCTAssertEqual(store.hangMarker()?.liveDelivered, true,
                        "Kept with its session's events: a launch ending in the hang has nothing to add.")
@@ -307,12 +310,12 @@ final class ErrorOnlyExportTests: XCTestCase {
         export(exporter, .log, message: "held")
         export(exporter, .error, severity: .error, message: "the-error")
         exporter.errorOnlyDrain.waitUntilSettled()
-        XCTAssertFalse(uploader.requests.contains { $0.kind == .storedCrash }, "Offline: nothing is sent.")
+        XCTAssertFalse(uploader.requests.contains { $0.kind == .heldEvents }, "Offline: nothing is sent.")
 
         network.isOnline = true
         network.onReconnect?()
         exporter.errorOnlyDrain.waitUntilSettled()
-        let drained = uploader.requests.filter { $0.kind == .storedCrash }.flatMap { labels(of: $0.events) }
+        let drained = uploader.requests.filter { $0.kind == .heldEvents }.flatMap { labels(of: $0.events) }
         XCTAssertEqual(drained.filter { ["held", "the-error"].contains($0) }, ["held", "the-error"],
                        "Sent once the network is back, without waiting for a foreground or a new error.")
     }
@@ -374,7 +377,7 @@ final class ErrorOnlyExportTests: XCTestCase {
 
     func testLeftoverDrains_waitForThisLaunchsCrashPass() throws {
         let (exporter, uploader) = try start(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
-        let earlier = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
+        let earlier = endedLaunchBuffer()
         let event: [String: Any] = [Keys.text.rawValue: [Keys.cxRum.rawValue: [Keys.logContext.rawValue: [Keys.message.rawValue: "leftover"]]]]
         earlier.hold(try JSONSerialization.data(withJSONObject: event), sessionId: "earlier")
         earlier.trigger("earlier")
@@ -706,7 +709,7 @@ final class ErrorOnlyExportTests: XCTestCase {
     func testRecoveredCrash_sendsTheCrash_thenWhatItsSessionHeld() throws {
         let (exporter, uploader) = try start(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
         // The launch that crashed held two events of session "crashed".
-        let earlier = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
+        let earlier = endedLaunchBuffer()
         for text in ["before-1", "before-2"] {
             let event: [String: Any] = [Keys.text.rawValue: [Keys.cxRum.rawValue: [Keys.logContext.rawValue: [Keys.message.rawValue: text]]]]
             earlier.hold(try JSONSerialization.data(withJSONObject: event), sessionId: "crashed")
@@ -853,7 +856,7 @@ final class ErrorOnlyExportTests: XCTestCase {
         store.save(StoredCrashRecord(crashId: hang.crashId, kind: .anr, crashTime: hang.crashTime,
                                      failedUploads: 0, session: hang.session, counters: hang.counters))
         rum.crashDeliveryStore = store
-        let earlier = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
+        let earlier = endedLaunchBuffer()
         let event: [String: Any] = [Keys.text.rawValue: [Keys.cxRum.rawValue: [Keys.logContext.rawValue: [Keys.message.rawValue: "held-h"]]]]
         earlier.hold(try JSONSerialization.data(withJSONObject: event), sessionId: "h")
         earlier.trigger("h")
@@ -906,7 +909,7 @@ final class ErrorOnlyExportTests: XCTestCase {
         let exporter = try XCTUnwrap(rum.coralogixExporter)
         let uploader = CrashResultUploader()
         exporter.spanUploader = uploader
-        let earlier = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
+        let earlier = endedLaunchBuffer()
         let held: [String: Any] = [Keys.text.rawValue: [Keys.cxRum.rawValue: [Keys.logContext.rawValue: [Keys.message.rawValue: "held-a"]]]]
         earlier.hold(try JSONSerialization.data(withJSONObject: held), sessionId: "a")
         earlier.trigger("a")
@@ -928,7 +931,7 @@ final class ErrorOnlyExportTests: XCTestCase {
 
     func testLeftoverWithoutCrashOrError_isDeletedAtLaunch() throws {
         let (exporter, uploader) = try start(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
-        let earlier = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
+        let earlier = endedLaunchBuffer()
         earlier.hold(Data("{}".utf8), sessionId: "ended-clean")
         exporter.recoverErrorOnlyLeftovers(crashedSessionIds: [])
         exporter.errorOnlyDrain.waitUntilSettled()
@@ -1067,6 +1070,13 @@ final class ErrorOnlyExportTests: XCTestCase {
         }
     }
 
+    /// A buffer of a launch that has ended: what it holds is a leftover for the exporter.
+    private func endedLaunchBuffer() -> ErrorOnlyBuffer {
+        let buffer = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
+        buffer.relinquish()
+        return buffer
+    }
+
     private func start(_ options: CoralogixExporterOptions) throws -> (CoralogixExporter, CapturingSpanUploader) {
         let rum = CoralogixRum(options: options)
         self.rum = rum
@@ -1165,7 +1175,7 @@ final class ErrorOnlyExportTests: XCTestCase {
 
     /// What an earlier launch held for session `sessionId`, left on disk.
     private func leaveHeldEvents(_ texts: [String], of sessionId: String) throws {
-        let earlier = ErrorOnlyBuffer(maxRumEvents: 5_000, directory: directory)
+        let earlier = endedLaunchBuffer()
         for text in texts {
             let event: [String: Any] = [Keys.text.rawValue: [Keys.cxRum.rawValue: [Keys.logContext.rawValue: [Keys.message.rawValue: text]]]]
             earlier.hold(try JSONSerialization.data(withJSONObject: event), sessionId: sessionId)
@@ -1334,7 +1344,7 @@ private final class RequestRecorder: SpanUploading {
     func upload(_ spans: [[String: Any]], endPoint: String, kind: SpanUploadKind) -> SpanUploadResult {
         lock.lock(); defer { lock.unlock() }
         _requests.append((kind, spans))
-        return kind == .storedCrash ? _heldResult : _liveResult
+        return kind == .live ? _liveResult : _heldResult
     }
 }
 
