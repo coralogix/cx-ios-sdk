@@ -13,7 +13,6 @@
 //
 
 import XCTest
-import CoralogixInternal
 @testable import Coralogix
 
 final class SessionSamplingFilterTests: XCTestCase {
@@ -90,18 +89,6 @@ final class SessionSamplingFilterTests: XCTestCase {
             let exporter = makeExporter(sampleRate: 0, exclude: [excludeCase])
             XCTAssertTrue(exporter.passesSessionSampling(span(eventType: "internal")),
                           "exclude=[.\(excludeCase)] must let `internal` through on a sampled-out span.")
-        }
-    }
-
-    func testPassesSessionSampling_sampledOut_withExclusion_dropsSessionReplayInit() {
-        // Session Replay records nothing in a sampled-out session, so its init must not go out even
-        // though the session is reporting the excluded categories and the SDK's own init.
-        for excludeCase in ExcludableInstrumentation.allCases {
-            let exporter = makeExporter(sampleRate: 0, exclude: [excludeCase])
-            XCTAssertFalse(exporter.passesSessionSampling(sessionReplayInitSpan(sampledIn: false)),
-                           "exclude=[.\(excludeCase)] must not let session_replay_init through on a sampled-out span.")
-            XCTAssertTrue(exporter.passesSessionSampling(sessionReplayInitSpan(sampledIn: true)),
-                          "A sampled-in session_replay_init must still pass — the drop is the stamp's doing.")
         }
     }
 
@@ -217,6 +204,7 @@ final class SessionSamplingFilterTests: XCTestCase {
             instrumentations: instrumentations,
             debug: false
         )
+        CoralogixRum.isInitialized = false // RUM keeps itself alive until shutdown: start a fresh SDK each time
         let rum = CoralogixRum(options: options)
         guard let exporter = rum.coralogixExporter else {
             XCTFail("Exporter must exist; sampleRate=\(sampleRate), exclude=\(exclude) should not have skipped init.")
@@ -247,9 +235,4 @@ final class SessionSamplingFilterTests: XCTestCase {
         return MockSpanData(attributes: attrs, statusCode: nil, resources: nil)
     }
 
-    private func sessionReplayInitSpan(sampledIn: Bool) -> MockSpanData {
-        span(eventType: CoralogixEventType.internalKey.rawValue, sampledIn: sampledIn, extraAttributes: [
-            Keys.internalEventType.rawValue: AttributeValue(Keys.sessionReplayInit.rawValue)
-        ])
-    }
 }

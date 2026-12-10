@@ -8,10 +8,9 @@
 #if canImport(UIKit)
 import UIKit
 #endif
-import CoralogixInternal
 
 extension CoralogixRum {
-    public func initializeLifeCycleInstrumentation() {
+    func initializeLifeCycleInstrumentation() {
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(appDidFinishLaunching),
                                                name: UIApplication.didFinishLaunchingNotification,
@@ -62,7 +61,7 @@ extension CoralogixRum {
 
         // Background time so the flush completes before the app is suspended.
         let task = self.backgroundTasks.begin(name: "CoralogixFlush", expiration: {})
-        self.flush { task.end() }
+        self.flushSpans { task.end() }
     }
     
     @objc private func appWillTerminateNotification(notification: Notification) {

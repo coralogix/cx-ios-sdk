@@ -11,7 +11,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 /// A process as PLCrashReporter names it in its report: the pid, and the whole second the kernel
 /// started it. PLCrashReporter writes `p_starttime.tv_sec`, so the two compare exactly.
@@ -100,7 +99,7 @@ extension CoralogixRum {
         }
     }
 
-    /// Sends React Native's fatal now, as a crash with no screenshot, and keeps it for the next
+    /// Sends React Native's fatal now, as a crash, and keeps it for the next
     /// launch. Returns false, leaving it to the usual live path and its native report to be sent
     /// as well, when this process or its session is unknown or the file cannot be written.
     ///
@@ -249,7 +248,7 @@ extension CoralogixRum {
         case .readable(let fatal):
             exporter.awaitCrashUpload(id: record.crashId, completion)
             self.emitRecoveredJsFatal(fatal, as: record)
-            self.flush()
+            self.flushSpans()
         case .notReadableYet:
             completion(CrashUploadAnswer(outcome: .notAttempted))
         case .corrupt:

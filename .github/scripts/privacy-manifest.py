@@ -238,6 +238,8 @@ def check(root):
 
         if MANIFEST not in block or "resources" not in block:
             errors.append(f"Package.swift: target at {module_dir} does not list {MANIFEST} in its resources")
+        if not podspecs:
+            continue  # Swift Package Manager only: no pod to ship the manifest.
         # The manifest must ride in the pod that compiles the module, not just any pod.
         owners = [spec for spec in podspecs.values()
                   if any(re.search(r"""['"]""" + re.escape(module_dir) + "/", files.group(1))
@@ -299,8 +301,9 @@ def _fixture(directory, lib_source, manifest=None, bundled=True, podspec=_PODSPE
     resources = ', resources: [.copy("PrivacyInfo.xcprivacy")]' if bundled else ""
     with open(os.path.join(directory, "Package.swift"), "w") as handle:
         handle.write(_PACKAGE % resources)
-    with open(os.path.join(directory, "Lib.podspec"), "w") as handle:
-        handle.write(podspec)
+    if podspec is not None:
+        with open(os.path.join(directory, "Lib.podspec"), "w") as handle:
+            handle.write(podspec)
     if other_podspec is not None:
         with open(os.path.join(directory, "Other.podspec"), "w") as handle:
             handle.write(other_podspec)
@@ -381,6 +384,9 @@ def _check_repository_rules(directory):
 
     errors, _ = _fixture(directory, uses_boot, _manifest(boot), bundled=False)
     assert any("does not list PrivacyInfo.xcprivacy in its resources" in e for e in errors), errors
+
+    errors, _ = _fixture(directory, uses_boot, _manifest(boot), podspec=None)
+    assert errors == [], f"a package with no podspecs still needs a pod to ship the manifest: {errors}"
 
     errors, _ = _fixture(directory, uses_boot, _manifest(boot), podspec="spec.source_files = 'Lib/**'\n")
     assert any("no podspec that compiles Lib/Sources ships" in e for e in errors), errors
