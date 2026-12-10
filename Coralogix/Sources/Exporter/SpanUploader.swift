@@ -23,10 +23,13 @@ enum SpanUploadDisposition: Equatable {
 }
 
 /// Which request settings an upload uses. A stored crash gets longer timeouts than a live
-/// batch, because it is sent once per launch and a slow network should not lose it.
+/// batch, because it is sent once per launch and a slow network should not lose it. Held events
+/// get the same settings, and are cancelled on their own: stopping the crash sends leaves a held
+/// request in flight to finish.
 enum SpanUploadKind: Equatable {
     case live
     case storedCrash
+    case heldEvents
 }
 
 struct SpanUploadResult: Equatable {
@@ -97,6 +100,8 @@ protocol SpanUploading {
     func upload(_ spans: [[String: Any]], endPoint: String, kind: SpanUploadKind) -> SpanUploadResult
     /// Cancels the stored-crash requests in flight; each answers `notAttempted`.
     func cancelStoredCrashUploads()
+    /// Cancels the held-events requests in flight; each answers `notAttempted`.
+    func cancelHeldEventUploads()
 }
 
 extension SpanUploading {
@@ -106,6 +111,7 @@ extension SpanUploading {
     }
 
     func cancelStoredCrashUploads() {}
+    func cancelHeldEventUploads() {}
 }
 
 final class SpanUploader: SpanUploading {
@@ -125,7 +131,7 @@ final class SpanUploader: SpanUploading {
     }()
     private let sessionLock = NSLock()
     /// Guarded by `sessionLock`.
-    private var storedCrashTasks: [Int: URLSessionTask] = [:]
+    private var cancellableTasks: [Int: (kind: SpanUploadKind, task: URLSessionTask)] = [:]
 
     init(options: CoralogixExporterOptions, isOnline: @escaping () -> Bool = { true }) {
         self.options = options
@@ -175,30 +181,38 @@ final class SpanUploader: SpanUploading {
             self?.logOutcome(result, error: error, responseBody: data, requestJSON: requestJsonData)
         }
 
-        if kind == .storedCrash { track(task) }
+        if kind != .live { track(task, kind: kind) }
         task.resume()
         semaphore.wait()
-        if kind == .storedCrash { untrack(task) }
+        if kind != .live { untrack(task) }
         return result
     }
 
     func cancelStoredCrashUploads() {
+        cancelUploads(of: .storedCrash)
+    }
+
+    func cancelHeldEventUploads() {
+        cancelUploads(of: .heldEvents)
+    }
+
+    private func cancelUploads(of kind: SpanUploadKind) {
         sessionLock.lock()
-        let tasks = Array(storedCrashTasks.values)
+        let tasks = cancellableTasks.values.filter { $0.kind == kind }.map(\.task)
         sessionLock.unlock()
         tasks.forEach { $0.cancel() }
     }
 
-    private func track(_ task: URLSessionTask) {
+    private func track(_ task: URLSessionTask, kind: SpanUploadKind) {
         sessionLock.lock()
         defer { sessionLock.unlock() }
-        storedCrashTasks[task.taskIdentifier] = task
+        cancellableTasks[task.taskIdentifier] = (kind, task)
     }
 
     private func untrack(_ task: URLSessionTask) {
         sessionLock.lock()
         defer { sessionLock.unlock() }
-        storedCrashTasks.removeValue(forKey: task.taskIdentifier)
+        cancellableTasks.removeValue(forKey: task.taskIdentifier)
     }
 
     private func logOutcome(_ result: SpanUploadResult, error: Error?, responseBody: Data?, requestJSON: Data) {
@@ -223,7 +237,7 @@ final class SpanUploader: SpanUploading {
         switch kind {
         case .live:
             return URLSession.shared
-        case .storedCrash:
+        case .storedCrash, .heldEvents:
             sessionLock.lock()
             defer { sessionLock.unlock() }
             return storedCrashSession

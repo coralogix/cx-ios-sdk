@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.27.1] - 2026-12-10
+
+### Fixed
+- Events an error-only session held are no longer deleted or sent twice when the SDK is initialized again, with or without `shutdown()`, while they are held or being sent.
+
 ## [2.27.0] - 2026-12-09
 
 ### Added
