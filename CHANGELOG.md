@@ -29,6 +29,11 @@ omitted; the focus here is user-facing behavior changes.
 ### Fixed
 - When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
 
+## [2.27.1] - 2026-12-10
+
+### Fixed
+- Events an error-only session held are no longer deleted or sent twice when the SDK is initialized again, with or without `shutdown()`, while they are held or being sent.
+
 ## [2.27.0] - 2026-12-09
 
 ### Added

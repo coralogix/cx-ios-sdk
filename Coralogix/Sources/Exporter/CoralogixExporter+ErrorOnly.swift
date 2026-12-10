@@ -280,16 +280,17 @@ extension CoralogixExporter {
     }
 
     /// What this instance held without an error goes; a buffer that had one, or one an earlier
-    /// launch left for its crash, stays for a later launch.
+    /// launch left for its crash, stays for a later launch, or a later instance once the drain
+    /// has stopped.
     func shutdownErrorOnly() {
-        errorOnlyDrain.stop()
         errorOnlyBuffer.discardAllUntriggered()
+        errorOnlyDrain.stop { [errorOnlyBuffer] in errorOnlyBuffer.relinquish() }
     }
 
     /// One request of held events, through the stored-crash request settings: a slow network
     /// should not lose a request that will not come again this launch.
     func uploadHeld(_ events: [[String: Any]]) -> SpanUploadResult {
-        isRetired ? .notAttempted : spanUploader.upload(shapedForUpload(events), endPoint: endPoint, kind: .storedCrash)
+        isRetired ? .notAttempted : spanUploader.upload(shapedForUpload(events), endPoint: endPoint, kind: .heldEvents)
     }
 
     // MARK: - tracesExporter

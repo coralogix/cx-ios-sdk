@@ -207,6 +207,42 @@ final class ErrorOnlyBuffer {
         self.maxLeftoverBytes = maxLeftoverBytes
         self.writer = writer
         self.clock = clock
+        Ownership.lock.lock()
+        Ownership.liveOwners.insert(owner)
+        Ownership.lock.unlock()
+    }
+
+    deinit {
+        relinquish()
+    }
+
+    // MARK: - Ownership
+
+    /// Which buffers are in use in this process, and the leftovers each adopted, across SDK
+    /// instances: an SDK initialized again without `shutdown()` leaves the earlier one running,
+    /// and what it holds or adopted is not a leftover until it lets go.
+    private enum Ownership {
+        static let lock = NSLock()
+        static var liveOwners: Set<String> = []
+        /// Session id to the owner of the buffer that adopted it.
+        static var adopted: [String: String] = [:]
+    }
+
+    /// This instance is done with its files: a later one may adopt what is left of them. Called
+    /// once its drain has stopped, and when it is freed.
+    func relinquish() {
+        Ownership.lock.lock()
+        defer { Ownership.lock.unlock() }
+        Ownership.liveOwners.remove(owner)
+        Ownership.adopted = Ownership.adopted.filter { $0.value != owner }
+    }
+
+    /// Whether another buffer of this process still has `metadata`'s session. Called with
+    /// `Ownership.lock` held.
+    private func isOwnedElsewhereLocked(_ metadata: Metadata) -> Bool {
+        let holder = Ownership.adopted[metadata.sessionId]
+        return (metadata.owner != owner && Ownership.liveOwners.contains(metadata.owner))
+            || (holder != nil && holder != owner)
     }
 
     // MARK: - Holding
@@ -299,8 +335,10 @@ final class ErrorOnlyBuffer {
                     session.fileLength = length
                 } else {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try writer.replace(fileURL, with: Data())
+                    // The metadata first: another instance adopting leftovers deletes an events
+                    // file it finds without one.
                     try writeMetadataLocked(session.metadata)
+                    try writer.replace(fileURL, with: Data())
                     session.saved = session.metadata
                 }
                 session.fileCreated = true
@@ -633,6 +671,10 @@ final class ErrorOnlyBuffer {
     func adoptLeftovers(crashedSessionIds: Set<String>?) -> [String] {
         lock.lock()
         defer { lock.unlock() }
+        // Held throughout, so of two instances adopting at once only one reads, trims and claims
+        // a session: the other sees it claimed, and deletes none of its files.
+        Ownership.lock.lock()
+        defer { Ownership.lock.unlock() }
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let now = clock.now()
         let crashToCome = { (sessionId: String) in crashedSessionIds?.contains(sessionId) ?? true }
@@ -643,7 +685,7 @@ final class ErrorOnlyBuffer {
                 try? FileManager.default.removeItem(at: url)
                 continue
             }
-            guard metadata.owner != owner, sessions[metadata.sessionId] == nil else { continue }
+            guard metadata.owner != owner, sessions[metadata.sessionId] == nil, !isOwnedElsewhereLocked(metadata) else { continue }
             let waitsForCrash = crashToCome(metadata.sessionId)
             // A session that had its error and waits on its crash is kept even with nothing left to
             // send: it is the mark that sends that crash with hasError. With no crash to come, one
@@ -675,6 +717,7 @@ final class ErrorOnlyBuffer {
         let adopted = keepWithinLeftoverBudgetLocked(withinCount, crashedSessionIds: crashedSessionIds)
         for metadata in adopted {
             sessions[metadata.sessionId] = Session(metadata: metadata, saved: metadata)
+            Ownership.adopted[metadata.sessionId] = owner
         }
         // Events files whose metadata is gone can never be attributed.
         for url in files where url.pathExtension == Self.eventsExtension {
@@ -758,6 +801,9 @@ final class ErrorOnlyBuffer {
     private func removeLocked(_ sessionId: String) {
         sessions.removeValue(forKey: sessionId)
         deleteFilesLocked(sessionId)
+        Ownership.lock.lock()
+        if Ownership.adopted[sessionId] == owner { Ownership.adopted.removeValue(forKey: sessionId) }
+        Ownership.lock.unlock()
     }
 
     private func deleteFilesLocked(_ sessionId: String) {

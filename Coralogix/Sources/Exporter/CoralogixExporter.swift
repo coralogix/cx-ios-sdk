@@ -385,7 +385,7 @@ public class CoralogixExporter: SpanExporter {
         self.errorOnlyDrain = ErrorOnlyDrain(buffer: buffer,
                                              isOnline: { owner.exporter?.reachability?.isOnline ?? true },
                                              upload: { owner.exporter?.uploadHeld($0) ?? .notAttempted },
-                                             cancelUpload: { owner.exporter?.spanUploader.cancelStoredCrashUploads() })
+                                             cancelUpload: { owner.exporter?.spanUploader.cancelHeldEventUploads() })
 
         self.sessionManager.viewProvider = { [weak self] in
             self?.viewManager.currentView ?? (nil, nil)

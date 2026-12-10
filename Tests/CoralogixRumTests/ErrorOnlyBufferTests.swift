@@ -11,6 +11,7 @@ import XCTest
 final class ErrorOnlyBufferTests: XCTestCase {
 
     private var directory: URL!
+    private var buffers: [ErrorOnlyBuffer] = []
 
     override func setUp() {
         super.setUp()
@@ -18,6 +19,8 @@ final class ErrorOnlyBufferTests: XCTestCase {
     }
 
     override func tearDown() {
+        buffers.forEach { $0.relinquish() }
+        buffers = []
         try? FileManager.default.removeItem(at: directory)
         super.tearDown()
     }
@@ -665,24 +668,60 @@ final class ErrorOnlyBufferTests: XCTestCase {
         XCTAssertEqual(nextUploader.requests.flatMap { $0 }.map(index), Array(500..<600))
     }
 
-    func testDrain_stopWithARequestInFlight_cancelsIt_andKeepsTheBuffer() {
+    func testDrain_stopWithARequestInFlight_letsItFinish_andALaterInstanceSendsOnlyTheRest() throws {
         let buffer = makeBuffer()
-        (0..<10).forEach { buffer.hold(event($0), sessionId: "s") }
+        (0..<600).forEach { buffer.hold(event($0), sessionId: "s") }
         buffer.trigger("s")
-        let inFlight = BlockingUpload()
+        let inFlight = BlockingUpload(answer: .delivered)
         let drain = ErrorOnlyDrain(buffer: buffer, clock: ManualDeliveryClock(), backgroundTasks: FakeBackgroundTasks(),
                                    isOnline: { true }, upload: inFlight.upload, cancelUpload: inFlight.cancel)
         drain.start(["s"])
         inFlight.waitUntilStarted()
-        drain.stop()
-        drain.waitUntilSettled()
-
-        XCTAssertEqual(inFlight.requests, 1)
-        XCTAssertEqual(buffer.metadata(of: "s")?.sentOffset, 0, "A cancelled request is not committed.")
-        XCTAssertEqual(buffer.metadata(of: "s")?.failedUploads, 0, "Nor counted.")
+        let stopped = expectation(description: "the drain stops once the request is answered")
+        drain.stop { buffer.relinquish(); stopped.fulfill() }
+        inFlight.finish()
+        wait(for: [stopped], timeout: 5)
         drain.start(["s"])
         drain.waitUntilSettled()
+
         XCTAssertEqual(inFlight.requests, 1, "A stopped drain sends nothing more.")
+        let next = makeBuffer(sameProcess: true)
+        XCTAssertEqual(next.adoptLeftovers(crashedSessionIds: []), ["s"])
+        let chunk = try XCTUnwrap(next.nextChunk(of: "s", maxEvents: 500, maxBytes: ErrorOnlyDrain.maxBytesPerRequest))
+        XCTAssertEqual(chunk.events.map(index), Array(500..<600), "The request in flight is recorded sent, not sent again.")
+    }
+
+    // MARK: - Initialized again without shutdown
+
+    func testReinitWithoutShutdown_leavesTheRunningInstancesUntriggeredBuffer() throws {
+        let running = makeBuffer()
+        running.hold(event(0), sessionId: "s")
+        let next = makeBuffer(sameProcess: true)
+
+        XCTAssertEqual(next.adoptLeftovers(crashedSessionIds: []), [])
+        running.trigger("s")
+        let chunk = try XCTUnwrap(running.nextChunk(of: "s", maxEvents: 500, maxBytes: ErrorOnlyDrain.maxBytesPerRequest))
+        XCTAssertEqual(chunk.events.map(index), [0], "The running instance still has what it held.")
+    }
+
+    func testReinitWithoutShutdown_doesNotTakeTheRunningInstancesTriggeredBuffer_untilItLetsGo() {
+        let running = makeBuffer()
+        (0..<3).forEach { running.hold(event($0), sessionId: "s") }
+        running.trigger("s")
+        let next = makeBuffer(sameProcess: true)
+
+        XCTAssertEqual(next.adoptLeftovers(crashedSessionIds: []), [], "Its instance is still sending it.")
+        XCTAssertNil(next.nextChunk(of: "s", maxEvents: 500, maxBytes: ErrorOnlyDrain.maxBytesPerRequest))
+        running.relinquish()
+        XCTAssertEqual(makeBuffer(sameProcess: true).adoptLeftovers(crashedSessionIds: []), ["s"], "Let go, it is a leftover.")
+    }
+
+    func testALeftoverOneInstanceAdopted_isNotAdoptedByAnother() {
+        leaveLeftover("s", triggered: true)
+        let first = makeBuffer()
+        XCTAssertEqual(first.adoptLeftovers(crashedSessionIds: []), ["s"])
+
+        XCTAssertEqual(makeBuffer(sameProcess: true).adoptLeftovers(crashedSessionIds: []), [], "The first instance is sending it.")
     }
 
     func testDrain_backgroundExpiry_resumesLater_withoutSendingAChunkTwice() {
@@ -923,16 +962,31 @@ final class ErrorOnlyBufferTests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// A buffer of a launch that has already ended, made without ending the others: what it holds
+    /// is a leftover for whichever buffer adopts next.
+    private func endedLaunchBuffer() -> ErrorOnlyBuffer {
+        let buffer = makeBuffer(sameProcess: true)
+        buffer.relinquish()
+        return buffer
+    }
+
+    /// A buffer of a new launch: the ones made before it belong to launches that have ended, so
+    /// what they left is a leftover. `sameProcess` keeps them running, as an SDK initialized again
+    /// without `shutdown()` does.
     private func makeBuffer(maxRumEvents: Int = 5_000, writer: ErrorOnlyFileWriting = PosixFileWriter(),
                             clock: DeliveryClock = SystemDeliveryClock(),
-                            maxLeftoverBytes: Int = ErrorOnlyBuffer.maxLeftoverBytes) -> ErrorOnlyBuffer {
-        ErrorOnlyBuffer(maxRumEvents: maxRumEvents, directory: directory, writer: writer, clock: clock,
-                        maxLeftoverBytes: maxLeftoverBytes)
+                            maxLeftoverBytes: Int = ErrorOnlyBuffer.maxLeftoverBytes,
+                            sameProcess: Bool = false) -> ErrorOnlyBuffer {
+        if !sameProcess { buffers.forEach { $0.relinquish() } }
+        let buffer = ErrorOnlyBuffer(maxRumEvents: maxRumEvents, directory: directory, writer: writer, clock: clock,
+                                     maxLeftoverBytes: maxLeftoverBytes)
+        buffers.append(buffer)
+        return buffer
     }
 
     /// What an earlier launch left for `sessionId`: one event of about 1 KB.
     private func leaveLeftover(_ sessionId: String, triggered: Bool) {
-        let earlier = makeBuffer()
+        let earlier = endedLaunchBuffer()
         earlier.hold(event(0, padding: 1_000), sessionId: sessionId)
         if triggered { earlier.trigger(sessionId) }
         Thread.sleep(forTimeInterval: 0.002)  // createdAt orders them
@@ -941,7 +995,7 @@ final class ErrorOnlyBufferTests: XCTestCase {
     /// What an earlier launch left for `sessionId`: one event of about 1 KB, then an error whose
     /// waiter was answered as delivered once held.
     private func leaveDeliveredErrorLeftover(_ sessionId: String) {
-        let earlier = makeBuffer()
+        let earlier = endedLaunchBuffer()
         earlier.hold(event(0, padding: 1_000), sessionId: sessionId)
         XCTAssertTrue(earlier.triggerHolding(event(1), sessionId: sessionId, isAwaited: true))
         XCTAssertEqual(try savedMetadata(sessionId).holdsDeliveredError, true, "Precondition: recorded on disk.")
@@ -1016,11 +1070,15 @@ private final class BlockingUpload {
     private let started = DispatchSemaphore(value: 0)
     private let release = DispatchSemaphore(value: 0)
     private let blockOnRequest: Int
+    /// What the blocked request answers once let go.
+    private let answer: SpanUploadResult
     private var count = 0
+    private var cancelled = false
     private var delivered: [[[String: Any]]] = []
 
-    init(blockOnRequest: Int = 1) {
+    init(blockOnRequest: Int = 1, answer: SpanUploadResult = .notAttempted) {
         self.blockOnRequest = blockOnRequest
+        self.answer = answer
     }
 
     var requests: Int {
@@ -1044,14 +1102,22 @@ private final class BlockingUpload {
         }
         started.signal()
         release.wait()
-        return .notAttempted
+        lock.lock(); defer { lock.unlock() }
+        return cancelled ? .notAttempted : answer
     }
 
     func waitUntilStarted() {
         _ = started.wait(timeout: .now() + 5)
     }
 
+    /// As a cancelled request: it answers `notAttempted`.
     func cancel() {
+        lock.lock(); cancelled = true; lock.unlock()
+        release.signal()
+    }
+
+    /// Lets the blocked request reach its answer.
+    func finish() {
         release.signal()
     }
 }
