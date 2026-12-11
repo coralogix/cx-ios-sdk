@@ -31,18 +31,25 @@ Install the SDK with Swift Package Manager.
 To add the SDK from a `Package.swift` manifest instead:
 
 ```swift
-dependencies: [
-    .package(url: "https://github.com/coralogix/cx-ios-sdk", from: "2.27.1")
-],
-targets: [
-    .target(
-        name: "MyApp",
-        dependencies: [
-            .product(name: "Coralogix", package: "cx-ios-sdk"),
-            .product(name: "SessionReplay", package: "cx-ios-sdk") // Only if you use Session Replay
-        ]
-    )
-]
+// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+    name: "MyApp",
+    platforms: [.iOS(.v13)],
+    dependencies: [
+        .package(url: "https://github.com/coralogix/cx-ios-sdk", from: "2.27.1")
+    ],
+    targets: [
+        .target(
+            name: "MyApp",
+            dependencies: [
+                .product(name: "Coralogix", package: "cx-ios-sdk"),
+                .product(name: "SessionReplay", package: "cx-ios-sdk") // Only if you use Session Replay
+            ]
+        )
+    ]
+)
 ```
 
 ### CocoaPods
