@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Package Manager and CocoaPods. The SDK provides mobile Telemetry instrumentation that captures:
+The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Package Manager. The SDK provides mobile Telemetry instrumentation that captures:
 
 1. HTTP requests, using URLSession instrumentation
 2. Unhandled exceptions (NSException, NSError, Error)
@@ -15,29 +15,39 @@ The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Pac
 
 ## Requirements
 
-Coralogix RUM agent for iOS supports iOS 13 and higher, and tvOS 14 and higher when installed with Swift Package Manager.
+Coralogix RUM agent for iOS supports iOS 13 and higher, and tvOS 14 and higher.
 
 ## Installation
 
-The integration requires minimal effort with a few lines of code. The SDK can
-be installed with Swift Package Manager or CocoaPods.
+Install the SDK with Swift Package Manager.
 
 ### Swift Package Manager
 
 1. Open **File > Add Package Dependencies**.
-2. Search for `git@github.com:coralogix/cx-ios-sdk`.
+2. Search for `https://github.com/coralogix/cx-ios-sdk`.
 3. Select the **Up to Next Major Version** option.
+4. Add the `Coralogix` library to your app target. Add `SessionReplay` too if you use Session Replay.
+
+To add the SDK from a `Package.swift` manifest instead:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/coralogix/cx-ios-sdk", from: "2.27.1")
+],
+targets: [
+    .target(
+        name: "MyApp",
+        dependencies: [
+            .product(name: "Coralogix", package: "cx-ios-sdk"),
+            .product(name: "SessionReplay", package: "cx-ios-sdk") // Only if you use Session Replay
+        ]
+    )
+]
+```
 
 ### CocoaPods
 
-Add the Coralogix pod to your `Podfile`:
-
-```ruby
-pod 'Coralogix'
-pod 'SessionReplay'  # Only if you use Session Replay
-```
-
-Then run `pod install` from your project root.
+CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. Newer versions are available only through Swift Package Manager. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features.
 
 ### Initialization
 
