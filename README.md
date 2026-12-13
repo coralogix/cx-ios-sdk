@@ -19,7 +19,7 @@ Coralogix RUM agent for iOS supports iOS 13 and higher, and tvOS 14 and higher.
 
 ## Installation
 
-Install the SDK with Swift Package Manager.
+Install the SDK with Swift Package Manager. CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features.
 
 ### Swift Package Manager
 
@@ -50,10 +50,6 @@ let package = Package(
     ]
 )
 ```
-
-### CocoaPods
-
-CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. Newer versions are available only through Swift Package Manager. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features.
 
 ### Initialization
 
