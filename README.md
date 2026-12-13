@@ -19,14 +19,41 @@ Coralogix RUM agent for iOS supports iOS 13 and higher, and tvOS 14 and higher.
 
 ## Installation
 
-The integration requires minimal effort with a few lines of code. The SDK is
-installed with Swift Package Manager.
+Install the SDK with Swift Package Manager.
 
 ### Swift Package Manager
 
 1. Open **File > Add Package Dependencies**.
-2. Search for `git@github.com:coralogix/cx-ios-sdk`.
+2. Search for `https://github.com/coralogix/cx-ios-sdk`.
 3. Select the **Up to Next Major Version** option.
+4. Add the `Coralogix` library to your app target.
+
+To add the SDK from a `Package.swift` manifest instead:
+
+```swift
+// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+    name: "MyApp",
+    platforms: [.iOS(.v13)],
+    dependencies: [
+        .package(url: "https://github.com/coralogix/cx-ios-sdk", from: "3.0.0")
+    ],
+    targets: [
+        .target(
+            name: "MyApp",
+            dependencies: [
+                .product(name: "Coralogix", package: "cx-ios-sdk")
+            ]
+        )
+    ]
+)
+```
+
+### CocoaPods
+
+CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. Newer versions are available only through Swift Package Manager. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features.
 
 ### Initialization
 
