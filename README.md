@@ -1,5 +1,15 @@
 # Official Coralogix SDK for iOS
 
+## What you need
+
+New versions of the SDK are available only through Swift Package Manager. To install it, your project needs:
+
+- iOS 13 or later, or tvOS 14 or later, as the deployment target
+- Swift 5.9 or later, which ships with Xcode 15 and later
+
+> [!WARNING]
+> CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features. See [Move from CocoaPods to Swift Package Manager](#move-from-cocoapods-to-swift-package-manager).
+
 ## Overview
 
 The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Package Manager. The SDK provides mobile Telemetry instrumentation that captures:
@@ -13,19 +23,9 @@ The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Pac
 7. ANR (Application Not Responding) detection
 8. Mobile Vitals (FPS, CPU, Memory, Cold Start, Warm Start, Slow/Frozen Frames)
 
-## What you need
-
-New versions of the SDK are available only through Swift Package Manager. To install it, your project needs:
-
-- iOS 13 or later, or tvOS 14 or later, as the deployment target
-- Swift 5.9 or later, which ships with Xcode 15 and later
-
 ## Installation
 
-Install the SDK with Swift Package Manager.
-
-> [!WARNING]
-> CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features. See [Move from CocoaPods to Swift Package Manager](#move-from-cocoapods-to-swift-package-manager).
+Install the SDK with Swift Package Manager. Check [What you need](#what-you-need) first.
 
 ### Swift Package Manager
 
