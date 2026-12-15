@@ -25,7 +25,7 @@ New versions of the SDK are available only through Swift Package Manager. To ins
 Install the SDK with Swift Package Manager.
 
 > [!WARNING]
-> CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. To get later fixes and features, remove the `Coralogix`, `CoralogixInternal` and `SessionReplay` pods from your `Podfile`, run `pod install`, then add the SDK with Swift Package Manager as described below.
+> CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. To get later fixes and features, remove the `Coralogix` pod from your `Podfile`, along with `SessionReplay` if you use Session Replay, run `pod install`, then add the SDK with Swift Package Manager as described below.
 
 ### Swift Package Manager
 
