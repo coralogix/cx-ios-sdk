@@ -25,7 +25,7 @@ New versions of the SDK are available only through Swift Package Manager. To ins
 Install the SDK with Swift Package Manager.
 
 > [!WARNING]
-> CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features.
+> CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features. See [Move from CocoaPods to Swift Package Manager](#move-from-cocoapods-to-swift-package-manager).
 
 ### Swift Package Manager
 
@@ -57,6 +57,20 @@ let package = Package(
     ]
 )
 ```
+
+### Move from CocoaPods to Swift Package Manager
+
+1. Remove the Coralogix pods from your `Podfile`:
+
+   ```ruby
+   pod 'Coralogix'
+   pod 'SessionReplay'  # Only if you added it
+   ```
+
+2. Run `pod install` from your project root.
+3. Add the SDK with [Swift Package Manager](#swift-package-manager).
+
+Your code stays the same: the `import Coralogix` and `import SessionReplay` statements don't change.
 
 ### Initialization
 
