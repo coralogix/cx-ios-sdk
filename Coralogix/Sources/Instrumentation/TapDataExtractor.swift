@@ -425,10 +425,9 @@ enum TapDataExtractor {
             return label.text
         }
         if let cell = view as? UITableViewCell {
-            // iOS 14+: prefer UIListContentConfiguration (the modern cell config API).
-            // textLabel is deprecated in iOS 14 and is nil for cells configured this way.
-            if #available(iOS 14.0, *),
-               let config = cell.contentConfiguration as? UIListContentConfiguration {
+            // Prefer UIListContentConfiguration (the modern cell config API).
+            // textLabel is deprecated and is nil for cells configured this way.
+            if let config = cell.contentConfiguration as? UIListContentConfiguration {
                 // Only return when we have a genuinely non-empty string.
                 // An empty config.text must not short-circuit the accessibilityLabel fallback.
                 let candidate = [config.text, config.secondaryText]

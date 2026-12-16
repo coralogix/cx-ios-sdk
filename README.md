@@ -59,13 +59,7 @@ let package = Package(
 
 ### Move from CocoaPods to Swift Package Manager
 
-1. Remove the Coralogix pods from your `Podfile`:
-
-   ```ruby
-   pod 'Coralogix'
-   pod 'SessionReplay'  # Only if you added it
-   ```
-
+1. Remove the `Coralogix` pod from your `Podfile`, and the `SessionReplay` pod if you added it.
 2. Run `pod install` from your project root.
 3. Add the SDK with [Swift Package Manager](#swift-package-manager).
 

@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-Coralogix RUM SDK for iOS — an OpenTelemetry-based Real User Monitoring SDK that auto-instruments iOS apps (network, errors, user actions, crashes, ANR, mobile vitals). Distributed via SPM only (from 3.0.0). Min iOS 13.0, Swift 5.9.
+Coralogix RUM SDK for iOS — an OpenTelemetry-based Real User Monitoring SDK that auto-instruments iOS apps (network, errors, user actions, crashes, ANR, mobile vitals). Distributed via SPM only (from 3.0.0). Min iOS 15.0, Swift 5.9.
 
 ## Build & Test Commands
 
@@ -89,7 +89,7 @@ The review rules in `AGENTS.md` apply **while writing code**, not only at PR tim
 
 - **Do not "fix" static properties on instrumentation classes.** `currentInstance`, `currentNetworkOptions`, etc. on `NetworkInstrumentation` and `UserActionsInstrumentation` are intentionally `static` — swizzling is global and these statics ensure SDK re-initialization reaches the current options.
 
-- **iOS 13.0 minimum — guard any newer APIs with `#available`.** Code compiles fine but crashes at runtime on iOS 13 without availability checks.
+- **iOS 15.0 minimum — guard any newer APIs with `#available`.** Code compiles fine but crashes at runtime on iOS 15 without availability checks.
 
 - **The SDK also builds for tvOS 14+ (SPM).** Wrap iOS-only API (WebKit, MetricKit, CoreTelephony, `UINavigationItem.prompt`, touch-count and paging properties, …) in `#if os(iOS)`; the `tvOS Build` CI job compiles for device and simulator and fails the PR otherwise.
 

@@ -51,7 +51,7 @@ Run these angles via the Agent tool in parallel:
 - New attribute-shaped string literals (`setAttribute(key: "…")`, `result["snake_case_key"] = …`, `keychain.*From*(service: …, key: "…")`) that don't go through `Keys.swift`
 - New fields at the `cx_rum` top level without a parallel mirror into `instrumentation_data.otelSpan.attributes` via `AttrKey` in `InstrumentationData.swift`
 - New shared mutable state (`var`) without `NSLock` / serial-queue / barrier protection
-- Use of APIs newer than iOS 13.0 without `#available` guards
+- Use of APIs newer than iOS 15.0 without `#available` guards
 - Asymmetric changes to `Example/DemoAppSwift` (UIKit) vs `Example/DemoAppSwiftUI` (SwiftUI)
 - Swizzling changes without `tearDown` restoration in the corresponding test target
 

@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
     name: "Coralogix",
     platforms: [
-        .iOS(.v13),
+        .iOS(.v15),
         .tvOS(.v14)
     ],
     products: [

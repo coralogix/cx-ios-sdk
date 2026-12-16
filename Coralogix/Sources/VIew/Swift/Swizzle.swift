@@ -340,7 +340,7 @@ extension UIViewController {
             
             return nil
         } else {
-            // For iOS 13 and 14
+            // tvOS, where the iOS 15 check above is false
             return UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene })
                 .flatMap({ $0.windows })

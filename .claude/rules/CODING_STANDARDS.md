@@ -204,23 +204,23 @@ func processSpan(_ span: SpanData) {
 
 ## Guard newer APIs with `#available`
 
-The deployment target is iOS 13.0. Any API newer than iOS 13 must be wrapped in `#available` — Swift will let you call it (the SDK compiles), but the host app crashes on iOS 13 devices at the call site.
+The deployment target is iOS 15.0. Any API newer than iOS 15 must be wrapped in `#available` — Swift will let you call it (the SDK compiles), but the host app crashes on iOS 15 devices at the call site.
 
 **Wrong:**
 
 ```swift
 let formatter = ISO8601DateFormatter()
 formatter.formatOptions = .withFractionalSeconds  // iOS 11+ — OK for our target
-let async = AsyncStream<Span> { … }  // iOS 13+ but the host build target may be lower
+let content = UIContentUnavailableConfiguration.empty()  // iOS 17+, unguarded
 ```
 
-**Right:** Check with `#available` whenever you reach for an API added after iOS 13.0:
+**Right:** Check with `#available` whenever you reach for an API added after iOS 15.0:
 
 ```swift
-if #available(iOS 14.0, *) {
-    UNUserNotificationCenter.current().requestAuthorization(…)
+if #available(iOS 17.0, *) {
+    var content = UIContentUnavailableConfiguration.empty()
 } else {
-    // pre-iOS-14 fallback or skip
+    // pre-iOS-17 fallback or skip
 }
 ```
 

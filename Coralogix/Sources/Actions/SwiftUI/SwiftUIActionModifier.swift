@@ -10,7 +10,6 @@ import UIKit
 import SwiftUI
 #endif
 
-@available(iOS 13, *)
 internal struct CXTapModifier: SwiftUI.ViewModifier {
     
     let count: Int
@@ -40,7 +39,6 @@ internal struct CXTapModifier: SwiftUI.ViewModifier {
     }
 }
 
-@available(iOS 13, *)
 public extension SwiftUI.View {
     func trackCXTapAction(
         name: String,
@@ -57,7 +55,6 @@ public extension SwiftUI.View {
     }
 }
 
-@available(iOS 13, *)
 struct TapView: UIViewRepresentable {
     let count: Int
     let action: () -> Void
@@ -99,7 +96,6 @@ struct TapView: UIViewRepresentable {
 /// Skips discarding when the gesture's view is nested inside a UIScrollView: in that
 /// context the underlying scroll view's own pan gesture is legitimate and its scroll
 /// span must not be suppressed.
-@available(iOS 13, *)
 private final class SwipeDetectorGestureRecognizer: UIPanGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
@@ -123,10 +119,8 @@ private final class SwipeDetectorGestureRecognizer: UIPanGestureRecognizer {
 /// Transparent overlay UIView that attaches a SwipeDetectorGestureRecognizer to detect
 /// single-finger swipes. On gesture end, posts a TouchEvent(.swipe) notification which
 /// UserActionsInstrumentation converts into a user-interaction span.
-@available(iOS 13, *)
 struct SwipeDetectorView: UIViewRepresentable {
 
-    @available(iOS 13, *)
     class Coordinator: NSObject, UIGestureRecognizerDelegate {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -168,14 +162,12 @@ struct SwipeDetectorView: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
-@available(iOS 13, *)
 internal struct CXSwipeModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay(SwipeDetectorView())
     }
 }
 
-@available(iOS 13, *)
 public extension SwiftUI.View {
     func trackCXSwipeAction() -> some View {
         modifier(CXSwipeModifier())

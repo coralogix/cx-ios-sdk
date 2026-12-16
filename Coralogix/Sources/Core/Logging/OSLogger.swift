@@ -9,14 +9,13 @@ final class OSLogger: CXLogger {
     static let defaultSubsystem = "com.coralogix.rum"
     static let defaultCategory = "default"
 
-    /// os_log truncates a single entry beyond an internal size limit (~1 KB on
-    /// the legacy path used pre-iOS 14). Messages larger than this fall back to
+    /// os_log truncates a single entry beyond an internal size limit (~1 KB).
+    /// Messages larger than this fall back to
     /// print() so they survive intact — see `log(...)`.
     private static let maxOSLogMessageBytes = 1024
 
     private let subsystem: String
     private let category: String
-    private let legacyLog: OSLog
 
     private static let cacheLock = NSLock()
     private static var modernCache: [String: Any] = [:]
@@ -25,7 +24,6 @@ final class OSLogger: CXLogger {
                 category: String = OSLogger.defaultCategory) {
         self.subsystem = subsystem
         self.category = category
-        self.legacyLog = OSLog(subsystem: subsystem, category: category)
     }
 
     func log(level: LogLevel,
@@ -48,21 +46,16 @@ final class OSLogger: CXLogger {
             return
         }
 
-        if #available(iOS 14.0, *) {
-            let logger = modernLogger()
-            switch level {
-            case .trace, .debug: logger.debug("\(formatted, privacy: .public)")
-            case .info:          logger.info("\(formatted, privacy: .public)")
-            case .warning:       logger.notice("\(formatted, privacy: .public)")
-            case .error:         logger.error("\(formatted, privacy: .public)")
-            case .critical:      logger.fault("\(formatted, privacy: .public)")
-            }
-        } else {
-            os_log("%{public}@", log: legacyLog, type: level.osLogType, formatted)
+        let logger = modernLogger()
+        switch level {
+        case .trace, .debug: logger.debug("\(formatted, privacy: .public)")
+        case .info:          logger.info("\(formatted, privacy: .public)")
+        case .warning:       logger.notice("\(formatted, privacy: .public)")
+        case .error:         logger.error("\(formatted, privacy: .public)")
+        case .critical:      logger.fault("\(formatted, privacy: .public)")
         }
     }
 
-    @available(iOS 14.0, *)
     private func modernLogger() -> os.Logger {
         let key = "\(subsystem)|\(category)"
         Self.cacheLock.lock()

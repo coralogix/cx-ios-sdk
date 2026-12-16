@@ -137,9 +137,9 @@ If the diff touches a swizzled method:
 
 `Example/DemoAppSwift` (UIKit) and `Example/DemoAppSwiftUI` (SwiftUI) are kept symmetrical. When a PR adds a new screen, section, or interactive control to one demo app, it must mirror in the other, including the UI tests (`DemoAppUITests`, `DemoAppSwiftUIUITests`). Flag asymmetric changes.
 
-### 4.10 iOS 13.0 minimum
+### 4.10 iOS 15.0 minimum
 
-The deployment target is iOS 13.0. Any API newer than iOS 13 must be wrapped in `#available(iOS …, *)`. Swift compiles the call (no warning), but the host app crashes on iOS 13 devices. Flag any unguarded use of an API added after iOS 13.
+The deployment target is iOS 15.0. Any API newer than iOS 15 must be wrapped in `#available(iOS …, *)`. Swift compiles the call (no warning), but the host app crashes on iOS 15 devices. Flag any unguarded use of an API added after iOS 15.
 
 ### 4.11 No back-compat hacks
 

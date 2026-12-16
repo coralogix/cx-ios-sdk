@@ -14,6 +14,7 @@ omitted; the focus here is user-facing behavior changes.
 - Session replay is removed from this SDK and now ships as the separate Coralogix Session Replay library; its API is gone from this SDK.
 - The session replay and internal package products are gone; depend on and import only `Coralogix`.
 - The SDK is distributed through Swift Package Manager only; the CocoaPods pod gets no new releases.
+- The minimum iOS version is now iOS 15. tvOS stays at 14.
 - Error, crash and ANR events no longer attach a screenshot, and taps no longer create screenshot events.
 - The getters that read back the SDK's configuration and session state are removed; read the configuration with `CoralogixRum.getConfig()` instead. The session id getter stays.
 - The session-changed callback is removed.
