@@ -4,7 +4,7 @@
 
 New versions of the SDK are available only through Swift Package Manager. To install it, your project needs:
 
-- iOS 13 or later, or tvOS 14 or later, as the deployment target
+- iOS 15 or later, or tvOS 14 or later, as the deployment target
 - Swift 5.9 or later, which ships with Xcode 15 and later
 
 > [!WARNING]
@@ -42,7 +42,7 @@ import PackageDescription
 
 let package = Package(
     name: "MyApp",
-    platforms: [.iOS(.v13)],
+    platforms: [.iOS(.v15)],
     dependencies: [
         .package(url: "https://github.com/coralogix/cx-ios-sdk", from: "2.27.1")
     ],
