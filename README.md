@@ -1,5 +1,15 @@
 # Official Coralogix SDK for iOS
 
+## What you need
+
+New versions of the SDK are available only through Swift Package Manager. To install it, your project needs:
+
+- iOS 15 or later, or tvOS 14 or later, as the deployment target
+- Swift 5.9 or later, which ships with Xcode 15 and later
+
+> [!WARNING]
+> CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features. See [Move from CocoaPods to Swift Package Manager](#move-from-cocoapods-to-swift-package-manager).
+
 ## Overview
 
 The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Package Manager. The SDK provides mobile Telemetry instrumentation that captures:
@@ -13,13 +23,9 @@ The Coralogix RUM Mobile SDK is a library for iOS, distributed through Swift Pac
 7. ANR (Application Not Responding) detection
 8. Mobile Vitals (FPS, CPU, Memory, Cold Start, Warm Start, Slow/Frozen Frames)
 
-## Requirements
-
-Coralogix RUM agent for iOS supports iOS 13 and higher, and tvOS 14 and higher.
-
 ## Installation
 
-Install the SDK with Swift Package Manager.
+Install the SDK with Swift Package Manager. Check [What you need](#what-you-need) first.
 
 ### Swift Package Manager
 
@@ -36,7 +42,7 @@ import PackageDescription
 
 let package = Package(
     name: "MyApp",
-    platforms: [.iOS(.v13)],
+    platforms: [.iOS(.v15)],
     dependencies: [
         .package(url: "https://github.com/coralogix/cx-ios-sdk", from: "2.27.1")
     ],
@@ -52,9 +58,19 @@ let package = Package(
 )
 ```
 
-### CocoaPods
+### Move from CocoaPods to Swift Package Manager
 
-CocoaPods no longer accepts new versions, so the SDK's CocoaPods releases end at 2.25.0. Newer versions are available only through Swift Package Manager. If your app installs the SDK with CocoaPods, move it to Swift Package Manager to get later fixes and features.
+1. Remove the Coralogix pods from your `Podfile`:
+
+   ```ruby
+   pod 'Coralogix'
+   pod 'SessionReplay'  # Only if you added it
+   ```
+
+2. Run `pod install` from your project root.
+3. Add the SDK with [Swift Package Manager](#swift-package-manager).
+
+Your code stays the same: the `import Coralogix` and `import SessionReplay` statements don't change.
 
 ### Initialization
 
