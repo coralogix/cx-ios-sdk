@@ -234,6 +234,11 @@ extension CoralogixRum {
                 spanBuilder.setAttribute(key: Keys.spanViewNumber.rawValue, value: AttributeValue.int(viewNumber))
             }
         }
+
+        // The app's state at request-start, with the view. See addAppStateMetadata.
+        if let isForeground = instance.coralogixExporter?.getAppStateManager().isForeground {
+            spanBuilder.setAttribute(key: Keys.spanIsForeground.rawValue, value: isForeground)
+        }
     }
     
     /// Static handler so `URLSessionInstrumentationConfiguration` does not strongly retain a `CoralogixRum` instance across SDK reinitializations (CX-37986).
