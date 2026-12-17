@@ -124,6 +124,7 @@ public class CoralogixRum {
         NotificationCenter.default.removeObserver(self, name: .cxRumNotificationUserActions, object: nil)
         NotificationCenter.default.removeObserver(self, name: UIApplication.didFinishLaunchingNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: UIApplication.willTerminateNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
@@ -338,9 +339,9 @@ public class CoralogixRum {
     private func setupCoreModules() {
         self.initializeSessionReplay()
         self.initializeNavigationInstrumentation()
-        // Getting the batch out before suspension is delivery, not telemetry, so it does not follow
-        // the sampling roll — see initializeBackgroundFlush.
-        self.initializeBackgroundFlush()
+        // Tracking the app's state and the pre-suspension flush are not telemetry, so they do not
+        // follow the sampling roll — see initializeAppStateObservers.
+        self.initializeAppStateObservers()
         // CX-40573: Mobile-vitals payloads now flow through the typed
         // MetricsCollector protocol instead of the previous closure on
         // MetricsManager. Wire format is unchanged — pinned by
@@ -860,6 +861,15 @@ public class CoralogixRum {
         addSessionAndPrevSessionMetadata(to: &span)
         addUserMetadata(to: &span)
         addViewMetadata(to: &span)
+        addAppStateMetadata(to: &span)
+    }
+
+    /// Freezes the app's state onto the span at creation, so an event made in the foreground and
+    /// exported after the app went to the background still reports the foreground. Left out while
+    /// the state is unknown: a missing flag means unknown, not foreground.
+    private func addAppStateMetadata(to span: inout any Span) {
+        guard let isForeground = self.coralogixExporter?.getAppStateManager().isForeground else { return }
+        span.setAttribute(key: Keys.spanIsForeground.rawValue, value: isForeground)
     }
 
     /// Freezes the active view onto the span at creation so export attributes it to the screen

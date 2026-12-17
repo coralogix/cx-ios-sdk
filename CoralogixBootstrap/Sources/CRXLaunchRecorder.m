@@ -16,6 +16,9 @@ static _Atomic(bool) _crx_launchStartedInBackground = false;
 static _Atomic(bool) _crx_launchTaskRoleRead = false;
 static _Atomic(int) _crx_launchTaskRole = 0;
 
+/// -1 until the first foreground or background notification, then 1 for foreground, 0 for background.
+static _Atomic(int) _crx_foregroundState = -1;
+
 static atomic_flag _crx_coldStartClaimed = ATOMIC_FLAG_INIT;
 
 /// Set in `+load` and cleared by their first delivery, all on the main thread.
@@ -29,9 +32,8 @@ static void crx_removeObserver(id __strong *observer) {
     *observer = nil;
 }
 
-/// Reads the task role into the statics and returns whether it marks a launch the user did not
-/// start.
-static bool crx_recordTaskRole(void) {
+/// Reads the process's current task role into `role`; `false` when it cannot be read.
+static bool crx_readTaskRole(int *role) {
 #if TARGET_OS_TV
     // tvOS has no task_policy_get; treat it like a failed read — role unread, user-started launch.
     return false;
@@ -42,11 +44,20 @@ static bool crx_recordTaskRole(void) {
     kern_return_t result = task_policy_get(mach_task_self(), TASK_CATEGORY_POLICY,
                                            (task_policy_t)&policy, &count, &getDefault);
     if (result != KERN_SUCCESS || getDefault) return false;
-
-    atomic_store(&_crx_launchTaskRole, policy.role);
-    atomic_store(&_crx_launchTaskRoleRead, true);
-    return [CRXLaunchRecorder isSystemStartTaskRole:policy.role];
+    *role = policy.role;
+    return true;
 #endif
+}
+
+/// Reads the task role into the statics and returns whether it marks a launch the user did not
+/// start.
+static bool crx_recordTaskRole(void) {
+    int role = 0;
+    if (!crx_readTaskRole(&role)) return false;
+
+    atomic_store(&_crx_launchTaskRole, role);
+    atomic_store(&_crx_launchTaskRoleRead, true);
+    return [CRXLaunchRecorder isSystemStartTaskRole:role];
 }
 
 @implementation CRXLaunchRecorder
@@ -81,6 +92,20 @@ static bool crx_recordTaskRole(void) {
             // interrupted launch.
             crx_removeObserver(&_crx_backgroundObserver);
             crx_removeObserver(&_crx_activeObserver);
+        }];
+
+        // Kept for the life of the process: an SDK initialized late and off the main thread
+        // (from React Native) reads the state here, where `applicationState` is not allowed.
+        void (^foreground)(NSNotification *) = ^(NSNotification *note) {
+            atomic_store(&_crx_foregroundState, 1);
+        };
+        [center addObserverForName:UIApplicationWillEnterForegroundNotification
+                            object:nil queue:nil usingBlock:foreground];
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                            object:nil queue:nil usingBlock:foreground];
+        [center addObserverForName:UIApplicationDidEnterBackgroundNotification
+                            object:nil queue:nil usingBlock:^(NSNotification *note) {
+            atomic_store(&_crx_foregroundState, 0);
         }];
     }
 }
@@ -118,6 +143,20 @@ static bool crx_recordTaskRole(void) {
 + (nullable NSNumber *)launchTaskRole {
     if (!atomic_load(&_crx_launchTaskRoleRead)) return nil;
     return @(atomic_load(&_crx_launchTaskRole));
+}
+
++ (BOOL)isUserStartTaskRole:(NSInteger)role {
+    return role == TASK_FOREGROUND_APPLICATION;
+}
+
++ (nullable NSNumber *)currentTaskRole {
+    int role = 0;
+    return crx_readTaskRole(&role) ? @(role) : nil;
+}
+
++ (nullable NSNumber *)lastKnownForeground {
+    int state = atomic_load(&_crx_foregroundState);
+    return state < 0 ? nil : @(state == 1);
 }
 
 + (BOOL)claimColdStartReport {

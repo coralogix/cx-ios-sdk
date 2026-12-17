@@ -90,9 +90,46 @@ final class CrashInstrumentationTests: XCTestCase {
         XCTAssertEqual(snapshot(of: span)?.errorCount, 1, "the snapshot still reports this crash")
     }
 
+    // A crash in the background is recovered on a launch in the foreground: the span must report the
+    // state the record holds, not the one makeSpan froze at relaunch.
+    func test_attributeCrashedSession_stampsTheRecordedAppState_overTheRelaunchState() throws {
+        let rum = CoralogixRum(options: options)
+        rum.coralogixExporter?.getAppStateManager().enterForeground()
+        let span = rum.makeSpan(event: .error, source: .crash, severity: .error)
+        XCTAssertEqual(frozenIsForeground(of: span), "true", "precondition: the relaunch is in the foreground")
+
+        var record = SessionSnapshotRecord(sessionId: "crashed", errorCount: 0, viewCount: 1, actionCount: 0,
+                                           hasRecording: false)
+        record.isForeground = false
+        rum.attribute(span, to: .fixture(counters: record))
+
+        XCTAssertEqual(frozenIsForeground(of: span), "false",
+                       "crash span must report the crash-time state, not the relaunch's")
+    }
+
+    // A record written by an SDK that did not keep the state: unknown, so the relaunch's state must
+    // not stand in for it.
+    func test_attributeCrashedSession_recordWithoutAppState_dropsTheRelaunchState() throws {
+        let rum = CoralogixRum(options: options)
+        rum.coralogixExporter?.getAppStateManager().enterForeground()
+        let span = rum.makeSpan(event: .error, source: .crash, severity: .error)
+        XCTAssertEqual(frozenIsForeground(of: span), "true", "precondition: the relaunch is in the foreground")
+
+        let legacy = SessionSnapshotRecord(sessionId: "crashed", errorCount: 0, viewCount: 1, actionCount: 0,
+                                           hasRecording: false)
+        rum.attribute(span, to: .fixture(counters: legacy))
+
+        XCTAssertNil(frozenIsForeground(of: span), "with no crash-time state on record, the flag is left out")
+    }
+
     private func frozenViewName(of span: any Span) -> String? {
         guard let data = (span as? any ReadableSpan)?.toSpanData() else { return nil }
         return data.attributes[Keys.spanViewName.rawValue]?.description
+    }
+
+    private func frozenIsForeground(of span: any Span) -> String? {
+        guard let data = (span as? any ReadableSpan)?.toSpanData() else { return nil }
+        return data.attributes[Keys.spanIsForeground.rawValue]?.description
     }
 
     private func snapshot(of span: any Span) -> SessionSnapshotRecord? {

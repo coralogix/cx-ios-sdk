@@ -73,7 +73,7 @@ public class CxSpan {
                 // dedup (fingerPrint), session continuity (prevSession), runtime constants
                 // (mobileSdk/timestamp/platform), and SDK-owned counters (snapshotContext /
                 // isSnapshotEvent) cannot be edited or forged.
-                for key in CxSpan.readOnlyCxRumKeys {
+                for key in CxSpan.restoredCxRumKeys {
                     if let original = originalCxRum[key] {
                         mergedDict[key] = original
                     } else {
@@ -318,6 +318,15 @@ public class CxSpan {
         Keys.viewNumber.rawValue,
         Keys.isNavigationEvent.rawValue
     ]
+
+    // Top-level keys the callback sees but cannot change: restored like `readOnlyCxRumKeys`, never
+    // stripped. `isForeground` is there to decide on (dropping background events, say), and it
+    // records what the SDK observed when the event was made.
+    static let visibleReadOnlyCxRumKeys: [String] = [
+        Keys.isForeground.rawValue
+    ]
+
+    private static let restoredCxRumKeys = readOnlyCxRumKeys + visibleReadOnlyCxRumKeys
 
     func createSubsetOfCxRum(from originalCxRum: [String: Any]) -> [String: Any] {
         var editableCxRum = originalCxRum

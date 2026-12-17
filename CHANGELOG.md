@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.28.0] - 2026-12-17
+
+### Added
+- Every event now carries `isForeground`: whether the app was in the foreground when the event happened, including crashes reported on the next launch. It is read-only in `beforeSend`, where you can use it to drop background events.
+
 ## [2.27.1] - 2026-12-10
 
 ### Fixed

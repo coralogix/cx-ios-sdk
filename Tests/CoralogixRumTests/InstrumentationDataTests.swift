@@ -366,6 +366,13 @@ final class InstrumentationDataTests: XCTestCase {
         XCTAssertEqual(attrs["cx_rum.is_navigation_event"] as? Bool, false)
     }
 
+    func testBuildRumContextAttributes_isForeground_mirrorsTheFrozenState() {
+        let background = OtelSpan(otel: mockSpan, cxRum: makeCxRum(isForeground: false), viewManager: nil).attributes
+        XCTAssertEqual(background["cx_rum.is_foreground"] as? Bool, false)
+        let foreground = OtelSpan(otel: mockSpan, cxRum: makeCxRum(isForeground: true), viewManager: nil).attributes
+        XCTAssertEqual(foreground["cx_rum.is_foreground"] as? Bool, true)
+    }
+
     func testBuildRumContextAttributes_viewNumber_presentWhenSet() {
         let cxRum = makeCxRum(viewNumber: 3)
         let attrs = OtelSpan(otel: mockSpan, cxRum: cxRum, viewManager: nil).attributes
@@ -466,7 +473,8 @@ final class InstrumentationDataTests: XCTestCase {
         hasRecording: Bool = false,
         isNavigationEvent: Bool = false,
         viewNumber: Int? = nil,
-        viewName: String? = nil
+        viewName: String? = nil,
+        isForeground: Bool? = nil
     ) -> CxRum {
         let eventSpan = MockSpanData(attributes: [
             Keys.eventType.rawValue: AttributeValue(eventType.rawValue),
@@ -524,7 +532,8 @@ final class InstrumentationDataTests: XCTestCase {
             fingerPrint: "test-fingerprint",
             isNavigationEvent: isNavigationEvent,
             viewNumber: viewNumber,
-            viewName: viewName
+            viewName: viewName,
+            isForeground: isForeground
         )
     }
 }
