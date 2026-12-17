@@ -6,7 +6,6 @@
 import XCTest
 import SwiftUI
 import UIKit
-import CoralogixInternal
 @testable import Coralogix
 
 /// A tap on a SwiftUI password or card-number field must report `***` and `is_masked_element`,

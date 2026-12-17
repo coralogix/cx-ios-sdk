@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 #if canImport(CoralogixBootstrap)
 import CoralogixBootstrap
 #endif
@@ -97,6 +96,8 @@ public class SessionManager {
     /// from here — even if more than one rotation happened while it was in flight.
     private var endedSessions: [SessionStamp] = []
     private static let endedSessionsKept = 8
+    /// A session this old (seconds) rolls on the next activity; replay gets it in CurrentState.
+    internal static let maxSessionAge: TimeInterval = 3600
 
     /// What a span made in one session records about it: identity, sampling decision, the session before
     /// it (`prev_*`) and the view. Taken under `sessionLock` in one step, so no part of it can come from
@@ -154,12 +155,8 @@ public class SessionManager {
     /// recursion is intended on this path, but recursion-safe semantics protect
     /// against future regressions.
     private let sessionLock = NSRecursiveLock()
-    public var sessionChangedCallback: ((String) -> Void)?
     public var sessionEndedCallback: (() -> Void)?
-    /// Fired alongside `sessionChangedCallback` on every session rotation. Kept as a separate
-    /// property so the sampling-reroll path cannot accidentally clobber the existing
-    /// SessionReplay listener that owns `sessionChangedCallback`. Internal-only — host apps
-    /// have no use for setting this, and a public slot would invite accidental clobber.
+    /// Fired on every session rotation. Internal-only — host apps have no use for setting this.
     /// Receives the new session id and **that rotation's own** sampling decision. The decision is
     /// passed rather than re-read: reading `isSessionSampledIn` when the callback runs would pick up
     /// whatever the latest rotation left behind, so a concurrent rotation could make a sampled-in
@@ -311,11 +308,25 @@ public class SessionManager {
                                        value: String(_isSessionErrorOnly))
     }
 
-    public var hasRecording: Bool = false {
-        didSet {
-            if hasRecording != oldValue { notifyCountersChanged() }
+    /// Guarded by `sessionLock`.
+    private var _hasRecording = false
+    var hasRecording: Bool {
+        get {
+            sessionLock.lock()
+            defer { sessionLock.unlock() }
+            return _hasRecording
+        }
+        set {
+            sessionLock.lock()
+            let changed = _hasRecording != newValue
+            _hasRecording = newValue
+            sessionLock.unlock()
+            if changed { notifyCountersChanged() }
         }
     }
+
+    /// Tests only: runs inside `markRecorded`'s locked step, between the live-session read and the set.
+    internal var afterRecordedSessionRead: (() -> Void)?
 
     /// Fired after any session counter changes, outside `countersLock`.
     private var _countersChanged: (() -> Void)?
@@ -393,6 +404,90 @@ public class SessionManager {
         let timeSinceLastActivity = Date().timeIntervalSince(self.lastActivity)
         return timeSinceLastActivity > idleInterval
     }
+
+    /// What the RUM bus reports about the live session.
+    struct BusSession: Equatable {
+        let sessionId: String
+        let creationDate: TimeInterval
+        let kept: Bool
+        let idle: Bool
+    }
+
+    /// Arms the one-shot idle check `delay` seconds ahead; `check` runs it. The default is a real timer
+    /// that fires on its own, so an idle onset is reported without waiting for the next event.
+    internal lazy var scheduleIdleCheck: (TimeInterval, @escaping () -> Void) -> Void = { [idleTimer = self.idleTimer] delay, check in
+        idleTimer.arm(after: delay, check)
+    }
+    private let idleTimer = IdleTimer()
+    /// Both guarded by `sessionLock`. Nil while no bus is attached.
+    private var busChanged: ((BusSession) -> Void)?
+    private var lastBusSession: BusSession?
+    /// What the bus reports as idle: set by the idle check, cleared by every rotation, so a new session
+    /// always starts not idle. Guarded by `sessionLock`.
+    private var busIdle = false
+    /// One idle check is armed at a time; a check from an earlier arm (or before `detachBus`) is stale.
+    /// Both guarded by `sessionLock`.
+    private var idleCheckArmed = false
+    private var idleCheckGeneration = 0
+
+    /// Starts reporting this manager's session changes to `changed`, and hands the session as it stands to
+    /// `initial` first. Both run under `sessionLock`, so no change can come between them or out of order.
+    func attachBus(initial: (BusSession) -> Void, changed: @escaping (BusSession) -> Void) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        busChanged = changed
+        lastBusSession = busSessionLocked()
+        if let current = lastBusSession { initial(current) }
+        armIdleCheckLocked()
+    }
+
+    func detachBus() {
+        sessionLock.lock()
+        busChanged = nil
+        lastBusSession = nil
+        idleCheckArmed = false
+        idleCheckGeneration += 1
+        sessionLock.unlock()
+        idleTimer.cancel()
+    }
+
+    /// PRECONDITION: caller holds `sessionLock`.
+    private func busSessionLocked() -> BusSession? {
+        guard let current = sessionMetadata, !current.sessionId.isEmpty else { return nil }
+        return BusSession(sessionId: current.sessionId,
+                          creationDate: current.sessionCreationDate,
+                          // A session held until an error may never be sent, so replay does not record it.
+                          kept: _isSessionSampledIn && !_isSessionErrorOnly,
+                          idle: busIdle)
+    }
+
+    /// Reports the session if it differs from what the bus last heard. PRECONDITION: caller holds `sessionLock`.
+    private func publishBusSessionLocked() {
+        guard let changed = busChanged, let current = busSessionLocked(), current != lastBusSession else { return }
+        lastBusSession = current
+        changed(current)
+    }
+
+    /// Arms the idle check at `lastActivity + timeout` unless one is already armed: an armed check that
+    /// runs early re-arms itself, so activity only has to move `lastActivity`. PRECONDITION: caller holds `sessionLock`.
+    private func armIdleCheckLocked() {
+        guard busChanged != nil, !idleCheckArmed else { return }
+        idleCheckArmed = true
+        idleCheckGeneration += 1
+        let generation = idleCheckGeneration
+        let delay = max(0, lastActivity.addingTimeInterval(idleInterval).timeIntervalSinceNow)
+        scheduleIdleCheck(delay) { [weak self] in self?.runIdleCheck(generation) }
+    }
+
+    private func runIdleCheck(_ generation: Int) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard busChanged != nil, idleCheckArmed, generation == idleCheckGeneration else { return }
+        idleCheckArmed = false
+        guard isIdle else { return armIdleCheckLocked() }
+        busIdle = true
+        publishBusSessionLocked()
+    }
     
     public convenience init() {
         self.init(snapshotStore: SessionSnapshotStore())
@@ -425,8 +520,59 @@ public class SessionManager {
                                                object: nil)
     }
     
-    public func doesSessionHasRecording() -> Bool {
+    func doesSessionHasRecording() -> Bool {
         return self.hasRecording
+    }
+
+    /// The latest recorded sessions, oldest session first; only the current and the previous one matter. Process-wide,
+    /// so a re-init, which builds a new manager, still reports them. Guarded by `recordedSessionsLock`.
+    private static var recordedSessions: [String] = []
+    private static let recordedSessionsLock = NSLock()
+
+    private static func isRemembered(_ sessionId: String) -> Bool {
+        recordedSessionsLock.lock()
+        defer { recordedSessionsLock.unlock() }
+        return recordedSessions.contains(sessionId)
+    }
+
+    /// Replay recorded `sessionId`. The latest two stay remembered so a late event of the previous session still reports it.
+    func markRecorded(_ sessionId: String) {
+        // Read before `recordedSessionsLock`: `reset()` takes that lock inside `sessionLock`.
+        let live = currentSessionId
+        Self.recordedSessionsLock.lock()
+        Self.recordedSessions.removeAll { $0 == sessionId }
+        // A session that is not live is older than the live one, so it goes before it and is evicted first.
+        let liveIndex = sessionId == live ? nil : live.flatMap { Self.recordedSessions.firstIndex(of: $0) }
+        Self.recordedSessions.insert(sessionId, at: liveIndex ?? Self.recordedSessions.endIndex)
+        if Self.recordedSessions.count > 2 { Self.recordedSessions.removeFirst(Self.recordedSessions.count - 2) }
+        Self.recordedSessionsLock.unlock()
+        // One locked step, so a rotation cannot land between the check and the set and flag the new session.
+        sessionLock.lock()
+        let isLive = sessionMetadata?.sessionId == sessionId
+        afterRecordedSessionRead?()
+        let changed = isLive && !_hasRecording
+        if isLive { _hasRecording = true }
+        // The session list reads hasRecording off snapshot events only, so the next event is one
+        // (a nil throttle promotes it, as on rotation).
+        if changed { lastSnapshotEventTime = nil }
+        sessionLock.unlock()
+        if changed { notifyCountersChanged() }
+    }
+
+    /// Whether an event of `sessionId` reports a recording. Asked against the event's own session, not the live one;
+    /// a session of an earlier launch (a recovered crash or hang) answers from its persisted record.
+    func hasRecording(forSession sessionId: String) -> Bool {
+        return Self.isRemembered(sessionId) || snapshotStore.earlierLaunchRecord(for: sessionId)?.hasRecording == true
+    }
+
+    /// Whether `sessionId` is the live session or the one right before it, after any rotation that is due.
+    /// Until this launch first rotates, the one before it is the session the last launch ended in.
+    func isCurrentOrPreviousSession(_ sessionId: String) -> Bool {
+        _ = getSessionMetadata()
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        let previous = prevSessionMetadata.map { $0.sessionId } ?? _lastLaunchSession?.sessionId
+        return sessionMetadata?.sessionId == sessionId || previous == sessionId
     }
     
     public func incrementErrorCounter() {
@@ -612,6 +758,8 @@ public class SessionManager {
         if let creationDate = self.sessionMetadata?.sessionCreationDate,
            self.hasAnHourPassed(since: creationDate) {
             pending = performRotationLocked()
+            publishBusSessionLocked()
+            armIdleCheckLocked()
         }
         let result = self.sessionMetadata
         sessionLock.unlock()
@@ -641,7 +789,11 @@ public class SessionManager {
         self.errorCount = 0
         self.clickCount = 0
         countersLock.unlock()
-        self.hasRecording = false
+        // Runs after a rotation released the lock: a recording replay already reported for the new session stays.
+        // Read and set in one locked step: a RecordingStarted for the new session cannot land in between.
+        sessionLock.lock()
+        _hasRecording = sessionMetadata.map { Self.isRemembered($0.sessionId) } ?? false
+        sessionLock.unlock()
         notifyCountersChanged()
     }
     
@@ -661,13 +813,12 @@ public class SessionManager {
         
         let dateFromInterval = Date(timeIntervalSince1970: timeInterval)
         let currentDate = Date()
-        let hourInSeconds: TimeInterval = 3600  // Number of seconds in an hour
 
         // Calculate the difference in seconds between the current date and the date from the interval
         let timeDifference = currentDate.timeIntervalSince(dateFromInterval)
 
-        // Check if this difference is at least an hour
-        return timeDifference >= hourInSeconds
+        // Check if this difference is at least the max session age
+        return timeDifference >= Self.maxSessionAge
     }
     
     /// Captured callback references + the new session id from a rotation that
@@ -677,7 +828,6 @@ public class SessionManager {
         let endedCallback: (() -> Void)?
         let priorExisted: Bool
         let newSessionId: String?
-        let changedCallback: ((String) -> Void)?
         let samplingCallback: ((String, Bool) -> Void)?
         /// Captured under the same lock acquisition as the roll, so it is the decision belonging to
         /// this rotation and not whatever a later one may already have replaced it with.
@@ -700,6 +850,9 @@ public class SessionManager {
             }
         }
         self.prevSessionMetadata = self.sessionMetadata
+        // A rotation counts as activity, as on Android: export and the bus both see the new session live.
+        self.busIdle = false
+        self.lastActivity = Date()
         if let ended = self.prevSessionMetadata?.sessionId, !ended.isEmpty {
             self.endedSessionIdCallback?(ended)
         }
@@ -746,7 +899,6 @@ public class SessionManager {
             endedCallback: endedCb,
             priorExisted: priorExisted,
             newSessionId: self.sessionMetadata?.sessionId,
-            changedCallback: self.sessionChangedCallback,
             samplingCallback: self.samplingReevaluationCallback,
             sampledIn: self._isSessionSampledIn
         )
@@ -756,7 +908,7 @@ public class SessionManager {
     /// caller must NOT hold `sessionLock`. `NSRecursiveLock` protects same-thread
     /// re-entry into `SessionManager`, but does NOT protect against lock-ordering
     /// deadlocks when a callback synchronously hops to another queue/thread
-    /// (e.g., a SessionReplay listener) that takes its own lock and then waits on
+    /// (e.g., a session listener) that takes its own lock and then waits on
     /// `sessionLock`. Firing outside the lock removes that vector.
     private func fireRotationCallbacks(_ pending: RotationPendingCallbacks) {
         // The "ended" callback only fires when we're rotating an existing
@@ -766,7 +918,6 @@ public class SessionManager {
             pending.endedCallback?()
         }
         if let newId = pending.newSessionId {
-            pending.changedCallback?(newId)
             pending.samplingCallback?(newId, pending.sampledIn)
         }
     }
@@ -774,6 +925,8 @@ public class SessionManager {
     internal func setupSessionMetadata() {
         sessionLock.lock()
         let pending = performRotationLocked()
+        publishBusSessionLocked()
+        armIdleCheckLocked()
         sessionLock.unlock()
 
         fireRotationCallbacks(pending)
@@ -796,6 +949,8 @@ public class SessionManager {
             pending = performRotationLocked()
         }
         lastActivity = Date()
+        publishBusSessionLocked()
+        armIdleCheckLocked()
         sessionLock.unlock()
 
         if let pending {
@@ -832,5 +987,27 @@ extension LastLaunchSession {
               let creationDate = metadata.oldSessionTimeInterval else { return nil }
         self.init(sessionId: sessionId, creationDate: creationDate, sampledIn: metadata.oldSessionSampledIn,
                   errorOnly: metadata.oldSessionErrorOnly)
+    }
+}
+
+/// A one-shot timer: arming it again cancels the one before, so taps do not pile timers up.
+private final class IdleTimer {
+    private let lock = NSLock()
+    private var pending: DispatchWorkItem?
+
+    func arm(after delay: TimeInterval, _ check: @escaping () -> Void) {
+        let item = DispatchWorkItem(block: check)
+        lock.lock()
+        pending?.cancel()
+        pending = item
+        lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func cancel() {
+        lock.lock()
+        pending?.cancel()
+        pending = nil
+        lock.unlock()
     }
 }

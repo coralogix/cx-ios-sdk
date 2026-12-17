@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 /// Appends bytes to a file, cuts a file back to a length, and replaces a whole file. A protocol
 /// so tests can make a write fail the way a full disk does.

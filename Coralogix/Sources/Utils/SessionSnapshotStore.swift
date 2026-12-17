@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 /// One session as a crash in it must report it: its counters, the view it was on, and the app
 /// and OS it ran under. The context fields are optional so records written by earlier versions,
@@ -14,7 +13,7 @@ struct SessionSnapshotRecord: Codable, Equatable {
     var errorCount: Int
     let viewCount: Int
     let actionCount: Int
-    let hasRecording: Bool
+    var hasRecording: Bool
     var viewName: String? = nil
     var viewNumber: Int? = nil
     var appName: String? = nil
@@ -85,21 +84,24 @@ final class SessionSnapshotStore {
     private let directory: URL
     let launchId: String
     private let lock = NSLock()
-    /// What this launch's file holds: the latest record this launch persisted.
+    /// What this launch's file holds: the latest record this launch persisted, and the one before it.
     private var latestRecord: SessionSnapshotRecord?
     /// The record `latestRecord` replaced when a new session was first recorded. Spans of
-    /// the rotated-out session can still be exported after that, in the same batch or later.
+    /// the rotated-out session can still be exported after that, in the same batch or later,
+    /// and a replay confirmed late still marks it recorded.
     private var previousRecord: SessionSnapshotRecord?
     /// The last record of every earlier launch on disk at init, by launch id — the crashed
     /// session's among them, when one of those launches crashed.
     private var earlierRecords: [String: SessionSnapshotRecord]
+    /// The record before it in the same launch's file, by launch id.
+    private var earlierPreviousRecords: [String: SessionSnapshotRecord]
 
     init(keychain: KeyChainProtocol = KeychainManager(),
          directory: URL = SessionSnapshotStore.defaultDirectory,
          launchId: String = SessionSnapshotStore.processLaunchId) {
         self.directory = directory
         self.launchId = launchId
-        self.earlierRecords = Self.readEarlierLaunches(in: directory)
+        (self.earlierRecords, self.earlierPreviousRecords) = Self.readEarlierLaunches(in: directory)
         moveLegacyRecord(from: keychain)
     }
 
@@ -108,18 +110,49 @@ final class SessionSnapshotStore {
     func persist(_ record: SessionSnapshotRecord) {
         lock.lock()
         defer { lock.unlock() }
+        var record = record
+        // The flag only goes from false to true: a record built before a late mark does not undo it.
+        if latestRecord?.sessionId == record.sessionId, latestRecord?.hasRecording == true { record.hasRecording = true }
         guard record != latestRecord else { return }
         if let latestRecord, latestRecord.sessionId != record.sessionId {
             previousRecord = latestRecord
         }
         latestRecord = record
-        write(record, launchId: launchId)
+        writeOwnFileLocked()
+    }
+
+    /// A replay confirmed for `sessionId`, this launch's or an earlier one's, after its record was written.
+    func markRecorded(_ sessionId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        func mark(_ record: inout SessionSnapshotRecord?) -> Bool {
+            guard record?.sessionId == sessionId, record?.hasRecording == false else { return false }
+            record?.hasRecording = true
+            return true
+        }
+        let latestMarked = mark(&latestRecord), previousMarked = mark(&previousRecord)
+        if latestMarked || previousMarked { writeOwnFileLocked() }
+        for id in Array(earlierRecords.keys) where id != launchId {
+            let latestMarked = mark(&earlierRecords[id]), previousMarked = mark(&earlierPreviousRecords[id])
+            // That launch's crash can be exported on a later launch still, so its file keeps the mark;
+            // a file recovery already deleted stays deleted.
+            guard latestMarked || previousMarked, let latest = earlierRecords[id],
+                  FileManager.default.fileExists(atPath: fileURL(of: id).path) else { continue }
+            write(LaunchFile(latest: latest, previous: earlierPreviousRecords[id]), launchId: id)
+        }
     }
 
     func record(for sessionId: String) -> SessionSnapshotRecord? {
         lock.lock()
         defer { lock.unlock() }
         return slotLocked(for: sessionId).flatMap { self[keyPath: $0] }
+    }
+
+    /// The record an earlier launch left for `sessionId`, as read at init.
+    func earlierLaunchRecord(for sessionId: String) -> SessionSnapshotRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        return (Array(earlierRecords.values) + earlierPreviousRecords.values).first { $0.sessionId == sessionId }
     }
 
     /// Moves the error count recorded for `sessionId` by `delta`, never below zero, so a second
@@ -133,8 +166,8 @@ final class SessionSnapshotStore {
         guard let slot = slotLocked(for: sessionId), var record = self[keyPath: slot] else { return nil }
         record.errorCount = max(0, record.errorCount + delta)
         self[keyPath: slot] = record
-        if slot == \SessionSnapshotStore.latestRecord {
-            write(record, launchId: launchId)
+        if slot == \SessionSnapshotStore.latestRecord || slot == \SessionSnapshotStore.previousRecord {
+            writeOwnFileLocked()
         }
         return record
     }
@@ -144,7 +177,8 @@ final class SessionSnapshotStore {
     func discardEarlierLaunch(of sessionId: String) {
         lock.lock()
         defer { lock.unlock() }
-        for (id, record) in earlierRecords where record.sessionId == sessionId && id != launchId {
+        for (id, record) in earlierRecords where id != launchId
+        && (record.sessionId == sessionId || earlierPreviousRecords[id]?.sessionId == sessionId) {
             removeFile(of: id)
         }
     }
@@ -160,6 +194,7 @@ final class SessionSnapshotStore {
 
     private func slotLocked(for sessionId: String) -> Slot? {
         let slots: [Slot] = [\.latestRecord, \.previousRecord] + earlierRecords.keys.map { \.earlierRecords[$0] }
+            + earlierPreviousRecords.keys.map { \.earlierPreviousRecords[$0] }
         return slots.first { self[keyPath: $0]?.sessionId == sessionId }
     }
 
@@ -172,7 +207,7 @@ final class SessionSnapshotStore {
         lock.lock()
         defer { lock.unlock() }
         earlierRecords[Self.legacyLaunchId] = record
-        if write(record, launchId: Self.legacyLaunchId) {
+        if write(LaunchFile(latest: record, previous: nil), launchId: Self.legacyLaunchId) {
             keychain.deleteFromKeychain(service: service, key: key)
         }
     }
@@ -183,13 +218,18 @@ final class SessionSnapshotStore {
         directory.appendingPathComponent(launchId).appendingPathExtension(Self.fileExtension)
     }
 
+    private func writeOwnFileLocked() {
+        guard let latestRecord else { return }
+        write(LaunchFile(latest: latestRecord, previous: previousRecord), launchId: launchId)
+    }
+
     /// Readable from the first unlock on, which is when recovery can read the crash too, whatever
     /// default protection the host app sets.
     @discardableResult
-    private func write(_ record: SessionSnapshotRecord, launchId: String) -> Bool {
+    private func write(_ file: LaunchFile, launchId: String) -> Bool {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(record).write(to: fileURL(of: launchId),
+            try JSONEncoder().encode(file).write(to: fileURL(of: launchId),
                                                    options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return true
         } catch {
@@ -216,21 +256,49 @@ final class SessionSnapshotStore {
     /// later launch, and one that is corrupt is deleted.
     /// Not pruned by age: a file's time is its launch's last write, which can be long before that
     /// launch crashed. Records go when recovery no longer needs them, or past the count cap.
-    private static func readEarlierLaunches(in directory: URL) -> [String: SessionSnapshotRecord] {
+    private static func readEarlierLaunches(in directory: URL)
+        -> (latest: [String: SessionSnapshotRecord], previous: [String: SessionSnapshotRecord]) {
         let newestFirst = launchFiles(in: directory).sorted { $0.modified > $1.modified }
         var records: [String: SessionSnapshotRecord] = [:]
+        var previous: [String: SessionSnapshotRecord] = [:]
         for (index, file) in newestFirst.enumerated() {
             guard index < maxEarlierLaunches else {
                 try? FileManager.default.removeItem(at: file.url)
                 continue
             }
             guard let data = try? Data(contentsOf: file.url) else { continue }
-            guard let record = try? JSONDecoder().decode(SessionSnapshotRecord.self, from: data) else {
+            guard let launch = try? JSONDecoder().decode(LaunchFile.self, from: data) else {
                 try? FileManager.default.removeItem(at: file.url)
                 continue
             }
-            records[file.id] = record
+            records[file.id] = launch.latest
+            previous[file.id] = launch.previous
         }
-        return records
+        return (records, previous)
+    }
+}
+
+/// A launch's file: its latest record's keys at the top level, so a file of an earlier version (that
+/// record alone) still decodes, and an earlier version still reads this one; the record before it under `previous`.
+private struct LaunchFile: Codable {
+    let latest: SessionSnapshotRecord
+    let previous: SessionSnapshotRecord?
+
+    private enum CodingKeys: String, CodingKey { case previous }
+
+    init(latest: SessionSnapshotRecord, previous: SessionSnapshotRecord?) {
+        self.latest = latest
+        self.previous = previous
+    }
+
+    init(from decoder: Decoder) throws {
+        latest = try SessionSnapshotRecord(from: decoder)
+        previous = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(SessionSnapshotRecord.self, forKey: .previous)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try latest.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(previous, forKey: .previous)
     }
 }

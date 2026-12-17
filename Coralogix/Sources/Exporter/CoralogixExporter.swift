@@ -5,7 +5,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 import UIKit
 
 /// How long the stored copy of an event awaited live outlasts it.
@@ -36,7 +35,6 @@ public class CoralogixExporter: SpanExporter {
     private var sessionManager: SessionManager
     private var networkManager: NetworkProtocol
     private var metricsManager: MetricsManager
-    private var screenshotManager = ScreenshotManager()
     /// Set by `CoralogixRum` to its `NetworkManager`; read from the upload thread. Nil means
     /// unknown, treated as online, so a failed upload still counts. A drain that stopped while
     /// offline starts again when the network comes back.
@@ -113,6 +111,9 @@ public class CoralogixExporter: SpanExporter {
     /// must still send nothing its batch processor exports after that.
     private let retiredLock = NSLock()
     private var _isRetired = false
+    /// Guarded by `retiredLock`. The SDK shuts the exporter down itself, then its batch processor
+    /// does again when it stops, possibly after a next SDK started; only the first one clears state.
+    private var hasShutDown = false
 
     /// What sessions held until an error hold, and the drain that sends it once they have one.
     let errorOnlyBuffer: ErrorOnlyBuffer
@@ -398,7 +399,6 @@ public class CoralogixExporter: SpanExporter {
             self?.recordEndedSession()
             self?.viewManager.reset()
             self?.sessionManager.reset()
-            self?.screenshotManager.reset()
         }
         self.sessionManager.countersChanged = { [weak self] in
             self?.recordLiveSession()
@@ -432,7 +432,9 @@ public class CoralogixExporter: SpanExporter {
     /// The final record of the session a rotation just ended, taken before its counters reset.
     private func recordEndedSession() {
         guard let ended = sessionManager.getPrevSessionMetadata()?.sessionId, !ended.isEmpty else { return }
-        let record = sessionRecord(ended)
+        var record = sessionRecord(ended)
+        // Its own flag: the live one may already describe the new session.
+        record.hasRecording = sessionManager.hasRecording(forSession: ended)
         sessionRecorder.record { record }
     }
 
@@ -468,10 +470,6 @@ public class CoralogixExporter: SpanExporter {
         return self.viewManager
     }
     
-    public func getScreenshotManager() -> ScreenshotManager {
-        return self.screenshotManager
-    }
-    
     public func getSessionManager() -> SessionManager {
         return self.sessionManager
     }
@@ -497,12 +495,17 @@ public class CoralogixExporter: SpanExporter {
         self.viewManager = view
     }
     
-    public func update(application: String, version: String) {
+    /// Returns whether the application name changed, judged in the same hold as the write.
+    @discardableResult
+    public func update(application: String, version: String) -> Bool {
+        var changed = false
         mutateOptions {
+            changed = $0.application != application
             $0.version = version
             $0.application = application
         }
         self.recordLiveSession()
+        return changed
     }
 
     /// Updates the per-session sampling decision. Called once at init and again on every session
@@ -713,8 +716,8 @@ public class CoralogixExporter: SpanExporter {
         }
 
         // Per-session sampling: a span stamped sampled-out proceeds only if its event_type is
-        // opted into options.excludeFromSampling, or it is `internal` (other than
-        // session_replay_init) and that list is non-empty (see `passesSessionSampling`). Paired with the
+        // opted into options.excludeFromSampling, or it is `internal`
+        // and that list is non-empty (see `passesSessionSampling`). Paired with the
         // propagate-only network check, which catches the case sampling cannot. Placed above
         // URL/error filters and the tracesExporter callback so hybrid + external OTLP consumers
         // inherit the same behavior.
@@ -894,6 +897,11 @@ public class CoralogixExporter: SpanExporter {
     }
     
     public func shutdown(explicitTimeout: TimeInterval?) {
+        retiredLock.lock()
+        let repeated = hasShutDown
+        hasShutDown = true
+        retiredLock.unlock()
+        guard !repeated else { return }
         shutdownErrorOnly()
         self.sessionManager.shutdown()
         self.viewManager.shutdown()
@@ -971,15 +979,15 @@ public class CoralogixExporter: SpanExporter {
     /// Returns `true` if the span should proceed past the per-session sampling filter.
     /// When the span's own `is_session_sampled_in` stamp is true, every span passes. When it is
     /// false, only spans whose `event_type` matches an opt-in entry in `options.excludeFromSampling`
-    /// pass, plus the SDK's own `internal` events (except `session_replay_init`) when that list is
+    /// pass, plus the SDK's own `internal` events when that list is
     /// non-empty. Spans missing an `event_type` attribute are dropped when stamped sampled-out.
     /// Internal (rather than private per the ticket) so unit tests can exercise it directly.
     internal func passesSessionSampling(_ span: SpanDataProtocol) -> Bool {
         // A session held until an error passes everything, excluded types included: what is sent
-        // is decided after beforeSend (`routeErrorOnly`). Session Replay records nothing in it, so
-        // its init would announce a recording that does not exist.
+        // is decided after beforeSend (`routeErrorOnly`). The bus reports it as not kept, so replay
+        // records nothing in it and its init would announce a recording that does not exist.
         if isErrorOnly(span) {
-            return attributeStringValue(forKey: Keys.internalEventType.rawValue, span: span) != Keys.sessionReplayInit.rawValue
+            return attributeStringValue(forKey: Keys.internalEventName.rawValue, span: span) != Keys.sessionReplayInit.rawValue
         }
 
         // The sampling decision belongs to the session the span was created in, not the live one.
@@ -997,7 +1005,7 @@ public class CoralogixExporter: SpanExporter {
         let excludeFromSampling = getOptions().excludeFromSampling
 
         // Matches the browser SDK: with nothing excluded a sampled-out session exports nothing at
-        // all, its own init and session_replay_init included — otherwise those arrive as snapshot
+        // all, its own init included — otherwise those arrive as snapshot
         // events and the session shows up in session lists. Once anything is excluded the session
         // is reporting anyway, so the SDK's own events go with it.
         //
@@ -1007,12 +1015,8 @@ public class CoralogixExporter: SpanExporter {
         // position that semantic fields are the caller's responsibility while identity and counters
         // are defended — the only cost here is the caller's own sampling savings, on their own data.
         // Requiring an SDK-private marker alongside the type would close it if that ever changes.
-        //
-        // session_replay_init is the exception: Session Replay records nothing in a sampled-out
-        // session, so announcing a recording there is wrong whatever is excluded.
         if eventType == CoralogixEventType.internalKey.rawValue {
             return !excludeFromSampling.isEmpty
-                && attributeStringValue(forKey: Keys.internalEventType.rawValue, span: span) != Keys.sessionReplayInit.rawValue
         }
 
         return excludeFromSampling.contains { $0.eventType.rawValue == eventType }

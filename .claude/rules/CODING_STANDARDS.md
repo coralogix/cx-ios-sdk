@@ -140,8 +140,8 @@ struct InitInternalContext: InternalContext {
     let data: [String: Any]
 }
 
-struct SessionReplayInitInternalContext: InternalContext {  // same shape, different default string
-    let event: String = "session_replay_init"
+struct ConfigChangedInternalContext: InternalContext {  // same shape, different default string
+    let event: String = "config_changed"
     let data: [String: Any]
 }
 // Plus: polymorphic decoder, registration in two places…
@@ -162,7 +162,7 @@ struct InternalContext: Codable {
 
 The SDK runs inside a customer's process. A crash in our code crashes their app.
 
-**Forbidden in SDK code (`Coralogix/Sources/`, `CoralogixInternal/Sources/`, `SessionReplay/Sources/`):**
+**Forbidden in SDK code (`Coralogix/Sources/`):**
 
 - `fatalError(…)`
 - `precondition(…)`
@@ -204,23 +204,23 @@ func processSpan(_ span: SpanData) {
 
 ## Guard newer APIs with `#available`
 
-The deployment target is iOS 13.0. Any API newer than iOS 13 must be wrapped in `#available` — Swift will let you call it (the SDK compiles), but the host app crashes on iOS 13 devices at the call site.
+The deployment target is iOS 15.0. Any API newer than iOS 15 must be wrapped in `#available` — Swift will let you call it (the SDK compiles), but the host app crashes on iOS 15 devices at the call site.
 
 **Wrong:**
 
 ```swift
 let formatter = ISO8601DateFormatter()
 formatter.formatOptions = .withFractionalSeconds  // iOS 11+ — OK for our target
-let async = AsyncStream<Span> { … }  // iOS 13+ but the host build target may be lower
+let content = UIContentUnavailableConfiguration.empty()  // iOS 17+, unguarded
 ```
 
-**Right:** Check with `#available` whenever you reach for an API added after iOS 13.0:
+**Right:** Check with `#available` whenever you reach for an API added after iOS 15.0:
 
 ```swift
-if #available(iOS 14.0, *) {
-    UNUserNotificationCenter.current().requestAuthorization(…)
+if #available(iOS 17.0, *) {
+    var content = UIContentUnavailableConfiguration.empty()
 } else {
-    // pre-iOS-14 fallback or skip
+    // pre-iOS-17 fallback or skip
 }
 ```
 
@@ -270,7 +270,7 @@ Method swizzling is global process state. The standard rules:
 
 ---
 
-## All wire-key strings live in `CoralogixInternal/Sources/Keys.swift`
+## All wire-key strings live in `Coralogix/Sources/Core/Keys.swift`
 
 Span-attribute keys, JSON keys in the cx_rum payload, and keychain account names all live in the `Keys` enum. Inline `"snake_case"` or `"camelCase"` string literals for these elsewhere are a regression — typos won't fail at compile time, and downstream queries break silently.
 
