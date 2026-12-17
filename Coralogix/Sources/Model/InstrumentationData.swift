@@ -129,6 +129,7 @@ struct OtelSpan {
         // by every other entry in this enum.
         static let isNavigationEvent         = "cx_rum.is_navigation_event"
         static let viewNumber                = "cx_rum.view_number"
+        static let isForeground              = "cx_rum.is_foreground"
     }
 
     // Mirrors the web SDK's buildRumContextAttributes(), using cx_rum.* prefixed keys.
@@ -217,6 +218,9 @@ struct OtelSpan {
         }
         if let v = cxRumDict[Keys.viewNumber.rawValue] as? Int {
             attrs[AttrKey.viewNumber] = v
+        }
+        if let v = cxRumDict[Keys.isForeground.rawValue] as? Bool {
+            attrs[AttrKey.isForeground] = v
         }
 
         return attrs
@@ -349,6 +353,9 @@ struct OtelSpan {
         attrs[AttrKey.isNavigationEvent] = cxRum.isNavigationEvent
         if let viewNumber = cxRum.viewNumber {
             attrs[AttrKey.viewNumber] = viewNumber
+        }
+        if let isForeground = cxRum.isForeground {
+            attrs[AttrKey.isForeground] = isForeground
         }
 
         return attrs
