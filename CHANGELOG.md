@@ -24,6 +24,7 @@ omitted; the focus here is user-facing behavior changes.
 - `CoralogixRum.getConfig()` returns a read-only copy of the running SDK's configuration as a `CoralogixRumConfig`, or `nil` when the SDK is not running. It never includes the public key, domain, proxy URL, user context, labels or callbacks.
 
 ### Changed
+- A sampled-out session now sends the session replay initialization event when `excludeFromSampling` lists a category, like the SDK's own initialization event.
 - A second `CoralogixRum(options:)` while the SDK is running is ignored, and the object it returns now acts on the running SDK: its calls, `shutdown()` included, reach the running SDK.
 - The SDK keeps running until `shutdown()`, even if your app does not keep the `CoralogixRum` object.
 

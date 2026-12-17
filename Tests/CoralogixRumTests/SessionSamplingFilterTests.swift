@@ -92,6 +92,27 @@ final class SessionSamplingFilterTests: XCTestCase {
         }
     }
 
+    func testPassesSessionSampling_sessionReplayInit_followsTheInternalRule() {
+        // Android parity: session_replay_init follows the internal-event rule, except in a session held
+        // until an error.
+        let replayInit = { (sampledIn: Bool) in
+            self.span(eventType: "internal", sampledIn: sampledIn,
+                      extraAttributes: [Keys.internalEventName.rawValue: AttributeValue(Keys.sessionReplayInit.rawValue)])
+        }
+        XCTAssertFalse(makeExporter(sampleRate: 0, exclude: []).passesSessionSampling(replayInit(false)),
+                       "Sampled out with nothing excluded: dropped.")
+        XCTAssertTrue(makeExporter(sampleRate: 0, exclude: [.errors]).passesSessionSampling(replayInit(false)),
+                      "Sampled out with something excluded: sent, like every other internal event.")
+        XCTAssertTrue(makeExporter(sampleRate: 0, exclude: []).passesSessionSampling(replayInit(true)),
+                      "Sampled in: sent.")
+        let heldUntilError = span(eventType: "internal", sampledIn: false, extraAttributes: [
+            Keys.internalEventName.rawValue: AttributeValue(Keys.sessionReplayInit.rawValue),
+            Keys.spanSessionOnlyWithErrorMode.rawValue: AttributeValue("true"),
+        ])
+        XCTAssertFalse(makeExporter(sampleRate: 0, exclude: [.errors]).passesSessionSampling(heldUntilError),
+                       "Held until an error: dropped, whatever is excluded.")
+    }
+
     // MARK: - Sampled out + empty excludes
 
     func testPassesSessionSampling_sampledOutEmptyExcludes_dropsEverythingIncludingInternal() {

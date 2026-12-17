@@ -33,7 +33,8 @@
 //        the bare reason string, under RUM's current session whatever the message's session id.
 //    replay settings: `event_context.type == "internal"`, `internal_context.event == "session_replay_init"`,
 //        `internal_context.data` is the settings object as sent (string -> String, number -> number,
-//        bool -> Bool). Not sent in a sampled-out session. The startup event keeps `"init"`.
+//        bool -> Bool). In a sampled-out session it is sent only when excludeFromSampling is
+//        non-empty, like init; never in a session held until an error. The startup event keeps `"init"`.
 //    hasRecording: `session_context.hasRecording`, read against the event's own session id. RUM keeps it for
 //        the current and the previous session, accepts a late RecordingStarted for the previous one, keeps it
 //        across a re-init, and persists it so an event of that session on a later launch still carries it.
@@ -707,19 +708,27 @@ final class ReplayMessagesTests: XCTestCase {
         XCTAssertTrue(seenNames.contains("session_replay_init"), "\(seenNames)")
     }
 
-    /// RED-now. In a sampled-out session (internal events go out: something is excluded from sampling) RUM does
-    /// not send the replay settings; the SDK's own init still goes.
-    func testReplaySettings_sampledOutSession_isNotSent() throws {
+    /// In a sampled-out session with something excluded, the replay settings go out like the SDK's own init.
+    func testReplaySettings_sampledOutSession_withExclusion_isSent() throws {
         let (rum, uploader) = try start(makeSamplingOptions(sampleRate: 0, exclude: [.errors]))
         XCTAssertEqual(rum.sessionManager?.isSessionSampledIn, false, "fixture: sampled out")
 
         CoralogixRum.publish(.replaySettings(settings: Self.settings))
         CoralogixRum.drainBus()
 
-        _ = try awaitEvent(rum, uploader, "init") { Self.internalEventName(of: $0) == "init" }
-        rum.flush()
-        let names = uploader.cxRumPayloads().compactMap(Self.internalEventName(of:))
-        XCTAssertEqual(names, ["init"], "only the SDK's init: no replay settings, under any name")
+        _ = try awaitEvent(rum, uploader, "session_replay_init") { Self.internalEventName(of: $0) == "session_replay_init" }
+    }
+
+    /// In a sampled-out session with nothing excluded, nothing goes out: not init, not the replay settings.
+    func testReplaySettings_sampledOutSession_nothingExcluded_isNotSent() throws {
+        let (rum, uploader) = try start(makeSamplingOptions(sampleRate: 0, exclude: []))
+        XCTAssertEqual(rum.sessionManager?.isSessionSampledIn, false, "fixture: sampled out")
+
+        CoralogixRum.publish(.replaySettings(settings: Self.settings))
+        CoralogixRum.drainBus()
+        flushAndWait(rum)
+
+        XCTAssertEqual(uploader.cxRumPayloads().compactMap(Self.internalEventName(of:)), [])
     }
 
     // MARK: - RecordingStateChanged (the recording log)

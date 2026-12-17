@@ -112,7 +112,7 @@ extension CoralogixRum {
             span.setAttribute(key: Keys.isManual.rawValue, value: String(true))
             span.end()
         case .replaySettings(let settings):
-            guard sessionManager.liveSessionSampling()?.sampledIn == true else { return }
+            // Sampling and error-only holds are the exporter's call (`passesSessionSampling`), as for init.
             logInternalEvent(Keys.sessionReplayInit.rawValue, data: settings.mapValues(Self.jsonValue))
         }
     }

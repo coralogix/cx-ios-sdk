@@ -4,7 +4,7 @@
 //  End-to-end coverage of what a sampled-out session puts on the wire, matching the browser
 //  SDK: with `excludeFromSampling` empty it uploads nothing — not its init, not
 //  `session_replay_init` — and with any exclusion the excluded categories and the SDK's own
-//  `internal` events are uploaded (except `session_replay_init`, since nothing is recorded), under
+//  `internal` events are uploaded (`session_replay_init` included, as on Android), under
 //  the normal snapshot rules; a session that later rotates sampled in gets its first snapshot.
 //  Drives spans through `CoralogixExporter.export()` and asserts on the encoded `text.cx_rum` payloads a capturing
 //  uploader receives, so the snapshot marking is checked as well as the filter.
