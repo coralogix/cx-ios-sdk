@@ -669,6 +669,26 @@ class CxRumBuilderTests: XCTestCase {
         XCTAssertNil(payload["mobile_sdk"])
     }
 
+    // The SDK object is one dictionary under either key, so a hybrid app's framework version
+    // goes wherever its plugin version does.
+    func test_payload_hybridFrameworkVersion_travelsWithTheSdkObjectOnEveryPlatform() throws {
+        let previous = CoralogixRum.mobileSDK
+        defer { CoralogixRum.mobileSDK = previous }
+        CoralogixRum.mobileSDK = MobileSDK(sdkFramework: .reactNative(version: "0.4.0", frameworkVersion: "0.73.8"))
+        let cxRum = try XCTUnwrap(makeSUT(currentTime: Date(), eventType: "log")?.build())
+
+        var iosBuilder = CxRumPayloadBuilder(rum: cxRum, viewManager: mockViewManager, os: "ios")
+        let mobileSdk = try XCTUnwrap(iosBuilder.build()["mobile_sdk"] as? [String: Any])
+        XCTAssertEqual(mobileSdk["framework_version"] as? String, "0.73.8")
+        XCTAssertEqual(mobileSdk["sdk_version"] as? String, "0.4.0")
+        XCTAssertEqual(mobileSdk["framework"] as? String, "react-native")
+
+        var tvBuilder = CxRumPayloadBuilder(rum: cxRum, viewManager: mockViewManager, os: "tvos")
+        let tvSdk = try XCTUnwrap(tvBuilder.build()["tv_sdk"] as? [String: Any])
+        XCTAssertEqual(tvSdk["framework_version"] as? String, "0.73.8")
+        XCTAssertEqual(tvSdk["sdk_version"] as? String, "0.4.0")
+    }
+
     func test_payload_onTvOS_omitsBatteryButKeepsUserAgent() throws {
         let cxRum = try XCTUnwrap(makeSUT(currentTime: Date(), eventType: "log")?.build())
 

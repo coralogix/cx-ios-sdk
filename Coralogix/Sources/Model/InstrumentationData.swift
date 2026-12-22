@@ -87,6 +87,8 @@ struct OtelSpan {
     private enum AttrKey {
         static let mobileSdkVersion          = "cx_rum.mobile_sdk.version"
         static let tvSdkVersion              = "cx_rum.tv_sdk.sdk_version"
+        static let mobileSdkFrameworkVersion = "cx_rum.mobile_sdk.framework_version"
+        static let tvSdkFrameworkVersion     = "cx_rum.tv_sdk.framework_version"
         static let environment               = "cx_rum.environment"
         static let platform                  = "cx_rum.platform"
         static let versionMetadataAppName    = "cx_rum.version_metadata.app_name"
@@ -143,11 +145,12 @@ struct OtelSpan {
         fromCxRumDict cxRumDict: [String: Any],
         viewManager: ViewManager?,
         sdkVersion: String,
+        frameworkVersion: String?,
         os: String = Global.getOs()
     ) -> [String: Any] {
         var attrs = [String: Any]()
 
-        addSdkVersionAndPlatform(to: &attrs, sdkVersion: sdkVersion, os: os)
+        addSdkVersionAndPlatform(to: &attrs, sdkVersion: sdkVersion, frameworkVersion: frameworkVersion, os: os)
 
         if let env = cxRumDict[Keys.environment.rawValue] as? String, !env.isEmpty {
             attrs[AttrKey.environment] = env
@@ -231,10 +234,12 @@ struct OtelSpan {
     /// disagree on the page.
     internal static func rebuiltAttributes(fromCxRumDict cxRumDict: [String: Any],
                                            preservingPageFrom previousAttributes: [String: Any],
-                                           sdkVersion: String) -> [String: Any] {
+                                           sdkVersion: String,
+                                           frameworkVersion: String?) -> [String: Any] {
         var attrs = buildRumContextAttributes(fromCxRumDict: cxRumDict,
                                               viewManager: nil,
-                                              sdkVersion: sdkVersion)
+                                              sdkVersion: sdkVersion,
+                                              frameworkVersion: frameworkVersion)
         if let pageUrl = previousAttributes[AttrKey.pageUrl] {
             attrs[AttrKey.pageUrl] = pageUrl
         }
@@ -261,9 +266,15 @@ struct OtelSpan {
 
     /// Mirrors `text.cx_rum`: tvOS carries the SDK under `tv_sdk`. Its version key follows the
     /// field path (`tv_sdk.sdk_version`) so it matches the other `platform: tv` SDK.
-    private static func addSdkVersionAndPlatform(to attrs: inout [String: Any], sdkVersion: String, os: String) {
+    /// `framework_version` is mirrored only when `text.cx_rum` carries it: a hybrid app whose
+    /// plugin reported it.
+    private static func addSdkVersionAndPlatform(to attrs: inout [String: Any], sdkVersion: String,
+                                                 frameworkVersion: String?, os: String) {
         let isTv = CxRumPayloadBuilder.isTv(os: os)
         attrs[isTv ? AttrKey.tvSdkVersion : AttrKey.mobileSdkVersion] = sdkVersion
+        if let frameworkVersion {
+            attrs[isTv ? AttrKey.tvSdkFrameworkVersion : AttrKey.mobileSdkFrameworkVersion] = frameworkVersion
+        }
         attrs[AttrKey.platform] = CxRumPayloadBuilder.platform(for: os)
     }
 
@@ -278,7 +289,8 @@ struct OtelSpan {
         var attrs = [String: Any]()
 
         // SDK version (browser SDK equivalent: cx_rum.browser_sdk.version) & platform
-        addSdkVersionAndPlatform(to: &attrs, sdkVersion: cxRum.mobileSDK.sdkFramework.version, os: Global.getOs())
+        addSdkVersionAndPlatform(to: &attrs, sdkVersion: cxRum.mobileSDK.sdkFramework.version,
+                                 frameworkVersion: cxRum.mobileSDK.sdkFramework.frameworkVersion, os: Global.getOs())
 
         if !cxRum.environment.isEmpty {
             attrs[AttrKey.environment] = cxRum.environment
