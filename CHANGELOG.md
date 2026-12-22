@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.27.2] - 2026-12-22
+
+### Fixed
+- Network instrumentation no longer crashes the app when a background `URLSession` without a delegate creates a task, as some third-party SDKs do on first launch. Requests from such sessions are not reported.
+
 ## [2.27.1] - 2026-12-10
 
 ### Fixed

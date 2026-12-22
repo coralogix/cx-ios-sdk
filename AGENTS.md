@@ -132,6 +132,7 @@ If the diff touches a swizzled method:
 - Originals must be captured and restored on `shutdown()`
 - Swizzling tests must restore originals in `tearDown` — leaked swizzles cause cross-test interference
 - Static properties on instrumentation classes (`currentInstance`, `currentNetworkOptions`) are intentionally `static` — don't "fix" them to instance properties
+- A swizzle runs on objects other SDKs create (AppsFlyer, Firebase, …), in configurations our own tests never use. Anything it changes on a system object (`setValue(_:forKey:)`, a delegate, a property) must be legal for **every** configuration of that object. An Objective-C exception from UIKit or Foundation can't be caught in Swift and aborts the host app. Known case: a `URLSession` background session (`configuration.identifier != nil`) throws `NSGenericException` when a task-level delegate is set. Never attach `FakeDelegate` there, and cover any new task-mutation path with a background-session test
 
 ### 4.9 Demo-app parity
 

@@ -382,7 +382,8 @@ public class URLSessionInstrumentation {
                 let task = castedIMP(session, selector, bridged)
                 instrumentation.setIdKey(value: sessionTaskId, for: task)
                
-                if (session.delegate == nil) {
+                // Background sessions reject a task-level delegate with an ObjC exception.
+                if session.delegate == nil, session.configuration.identifier == nil {
                     task.setValue(FakeDelegate(), forKey: "delegate")
                 }
                 
@@ -1420,7 +1421,9 @@ public class URLSessionInstrumentation {
 
             // Set fake delegate if needed to capture completion
             // Note: task.delegate is iOS 15+ (already guaranteed by outer #available)
-            if task.delegate == nil, task.state != .running, (task.value(forKey: "session") as? URLSession)?.delegate == nil {
+            // Background sessions reject a task-level delegate with an ObjC exception.
+            let session = task.value(forKey: "session") as? URLSession
+            if task.delegate == nil, task.state != .running, session?.delegate == nil, session?.configuration.identifier == nil {
               let fakeDelegate = FakeDelegate()
               fakeDelegate.instrumentation = self
               task.delegate = fakeDelegate
