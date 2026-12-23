@@ -20,14 +20,16 @@ public struct BatchSpanProcessor: SpanProcessor {
   fileprivate var worker: BatchWorker
   
   public init(spanExporter: SpanExporter, scheduleDelay: TimeInterval = 5, exportTimeout: TimeInterval = 30,
-              maxQueueSize: Int = 2048, maxExportBatchSize: Int = 512, willExportCallback: ((inout [SpanData]) -> Void)? = nil)
+              maxQueueSize: Int = 2048, maxExportBatchSize: Int = 512, willExportCallback: ((inout [SpanData]) -> Void)? = nil,
+              scheduledExportCallback: (() -> Void)? = nil)
   {
     worker = BatchWorker(spanExporter: spanExporter,
                          scheduleDelay: scheduleDelay,
                          exportTimeout: exportTimeout,
                          maxQueueSize: maxQueueSize,
                          maxExportBatchSize: maxExportBatchSize,
-                         willExportCallback: willExportCallback)
+                         willExportCallback: willExportCallback,
+                         scheduledExportCallback: scheduledExportCallback)
     worker.start()
   }
   
@@ -63,12 +65,15 @@ private class BatchWorker: Thread {
   let exportTimeout: TimeInterval
   let maxExportBatchSize: Int
   let willExportCallback: ((inout [SpanData]) -> Void)?
+  /// Called before each export the worker starts on its own (not `forceFlush`).
+  let scheduledExportCallback: (() -> Void)?
   let halfMaxQueueSize: Int
   private let cond = NSCondition()
   var spanList = [any ReadableSpan]()
   var queue: OperationQueue
   
-  init(spanExporter: SpanExporter, scheduleDelay: TimeInterval, exportTimeout: TimeInterval, maxQueueSize: Int, maxExportBatchSize: Int, willExportCallback: ((inout [SpanData]) -> Void)?) {
+  init(spanExporter: SpanExporter, scheduleDelay: TimeInterval, exportTimeout: TimeInterval, maxQueueSize: Int, maxExportBatchSize: Int, willExportCallback: ((inout [SpanData]) -> Void)?,
+       scheduledExportCallback: (() -> Void)?) {
     self.spanExporter = spanExporter
     self.scheduleDelay = scheduleDelay
     self.exportTimeout = exportTimeout
@@ -76,6 +81,7 @@ private class BatchWorker: Thread {
     halfMaxQueueSize = maxQueueSize >> 1
     self.maxExportBatchSize = maxExportBatchSize
     self.willExportCallback = willExportCallback
+    self.scheduledExportCallback = scheduledExportCallback
     queue = OperationQueue()
     queue.name = "BatchWorker Queue"
     queue.maxConcurrentOperationCount = 1
@@ -111,6 +117,7 @@ private class BatchWorker: Thread {
         spansCopy = spanList
         spanList.removeAll()
         cond.unlock()
+        scheduledExportCallback?()
         self.exportBatch(spanList: spansCopy, explicitTimeout: self.exportTimeout)
       }
     } while true

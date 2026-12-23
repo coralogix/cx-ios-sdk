@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 /// Keeps the live session's record current, so a crash at any moment finds the counters, view
 /// and versions its session had. Written eagerly — at the first session, on rotation, and on
@@ -28,6 +27,12 @@ final class LiveSessionRecorder {
             guard let record = liveRecord() else { return }
             store.persist(record)
         }
+    }
+
+    /// Marks `sessionId` recorded in this launch's written record of it, if it has one when the
+    /// write runs; a record of that session persisted afterwards keeps the mark.
+    func markRecorded(_ sessionId: String) {
+        queue.async { [store] in store.markRecorded(sessionId) }
     }
 
     /// Waits for the writes scheduled so far. Tests only.

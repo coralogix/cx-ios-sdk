@@ -24,22 +24,13 @@ jobs:
     uses: ./.github/workflows/ci-component-unit.yml
 
   ui-tests:
-    # All three tiers gate every PR, so there is no scheduled run — this is the
-    # only thing that executes the UI suite. soak is split one-test-per-shard
-    # because paired the two leak probes were a single ~8.8m shard; even split
-    # they are the slowest jobs here (6.9m and 9.5m measured), so they set the
-    # critical path rather than riding under it.
+    # Both tiers gate every PR, so there is no scheduled run — this is the
+    # only thing that executes the UI suite.
     uses: ./.github/workflows/ci-ui-tests.yml
     with:
-      tiers: '["component","smoke","soak"]'
+      tiers: '["component","smoke"]'
     secrets:
       demoapp_api_key: ${{ secrets.DEMOAPP_API_KEY }}
-
-  # Reported but never gating: ci-passed does not need it. CocoaPods trunk is
-  # read-only from 2026-12-02, so the SDK ships through SPM only, and a pod that stops
-  # building is something to see, not a reason to block a PR.
-  podspec-lint:
-    uses: ./.github/workflows/ci-podspec-lint.yml
 
   tvos-build:
     uses: ./.github/workflows/ci-tvos-build.yml

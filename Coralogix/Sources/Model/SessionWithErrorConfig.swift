@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 /// Settings for sessions that are sent only if an error happens in them.
 ///

@@ -8,11 +8,13 @@
 //
 
 #import "CRXConcurrentCrashGuard.h"
+#include <errno.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /// The signals PLCrashReporter's signal handler is registered for.
@@ -23,6 +25,12 @@ static const int crx_guardedSignals[] = {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEG
 /// Writing a report takes well under this; the bound only keeps a handler that never returns
 /// from turning the crash into a hang.
 static const unsigned crx_waitSeconds = 10;
+
+/// How long the crashing thread waits, with the other threads stopped, before it hands over. A
+/// thread that faulted at the same moment may still have its signal in flight; the wait keeps the
+/// guard installed until the kernel has posted it, so that thread stays stopped until the report
+/// is written instead of ending the process mid-report under the reset default action.
+static const long crx_graceNanoseconds = 100 * 1000 * 1000;
 
 /// Written by `install` before the guard is installed for that signal, and read-only afterwards.
 static struct sigaction crx_previousActions[CRX_GUARDED_SIGNAL_COUNT];
@@ -83,8 +91,8 @@ static crx_suspension crx_suspendOtherThreads(void) {
     return suspension;
 }
 
-/// Reached only when the handler handed over to returns with the process still meant to run.
-/// PLCrashReporter suspends the threads again itself, so after its report they stay stopped.
+/// Reached when the handler handed over to returns: the other threads run again, for the moment
+/// before the re-raised signal ends the process, or on if it survived.
 static void crx_resume(crx_suspension suspension) {
     if (suspension.threads == NULL) return;
     mach_port_t current = mach_thread_self();
@@ -95,6 +103,14 @@ static void crx_resume(crx_suspension suspension) {
     mach_port_deallocate(mach_task_self(), current);
     vm_deallocate(mach_task_self(), (vm_address_t)suspension.threads,
                   sizeof(thread_t) * suspension.count);
+}
+
+/// Sleeps for `nanoseconds` even when a signal cuts the sleep short; leaves errno as it found it.
+static void crx_wait(long nanoseconds) {
+    int savedErrno = errno;
+    struct timespec remaining = {0, nanoseconds};
+    while (nanosleep(&remaining, &remaining) == -1 && errno == EINTR) {}
+    errno = savedErrno;
 }
 
 static void crx_guardHandler(int signo, siginfo_t *info, void *uap) {
@@ -121,12 +137,18 @@ static void crx_guardHandler(int signo, siginfo_t *info, void *uap) {
         // The other crash was survived after all; this thread's fault is handled in its turn.
     }
 
-    // Before handing over: PLCrashReporter resets every crash signal to its default action as it
-    // starts, and a thread that faulted after that would end the process mid-report.
     crx_suspension suspension = crx_suspendOtherThreads();
+    crx_wait(crx_graceNanoseconds);
     crx_handOver(signo, info, uap);
+    // A handler that took the guard off this signal (PLCrashReporter resets it to the default and
+    // re-raises) has ended the crash: the process dies as this handler returns. Releasing the
+    // guard then would let another crashed thread start a second report over the first, and the
+    // process would die in the middle of writing it, leaving no readable report at all.
+    struct sigaction now;
+    BOOL survived = sigaction(signo, NULL, &now) == 0
+        && (now.sa_flags & SA_SIGINFO) && now.sa_sigaction == crx_guardHandler;
     crx_resume(suspension);
-    atomic_store(&crx_handlingThread, 0);
+    if (survived) atomic_store(&crx_handlingThread, 0);
 }
 
 @implementation CRXConcurrentCrashGuard
