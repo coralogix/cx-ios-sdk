@@ -132,6 +132,7 @@ If the diff touches a swizzled method:
 - Originals must be captured and restored on `shutdown()`
 - Swizzling tests must restore originals in `tearDown` — leaked swizzles cause cross-test interference
 - Static properties on instrumentation classes (`currentInstance`, `currentNetworkOptions`) are intentionally `static` — don't "fix" them to instance properties
+- Anything a swizzle changes on a system object must be legal for every configuration of that object, background `URLSession`s included: see the Swizzling rules in `rum-infra:platform-ios`
 
 ### 4.9 Demo-app parity
 

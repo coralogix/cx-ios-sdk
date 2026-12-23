@@ -364,7 +364,7 @@ public class URLSessionInstrumentation {
             let instrumentation = self
             let block: @convention(block) (URLSession, AnyObject) -> URLSessionTask = { session, argument in
                 let key = "cx.reentrancy.\(selector)"
-                if objc_getAssociatedObject(session, key) != nil {
+                if objc_getAssociatedObject(session, key) != nil || Self.isDelegatelessBackground(session) {
                     return unsafeBitCast(originalIMP, to: (@convention(c) (URLSession, Selector, AnyObject) -> URLSessionTask).self)(session, selector, argument)
                 }
                 objc_setAssociatedObject(session, key, true, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -541,7 +541,7 @@ public class URLSessionInstrumentation {
             let imp = unsafeBitCast(originalIMP, to: UploadWithDataIMP.self)
             
             let block: @convention(block) (URLSession, URLRequest, Data?) -> URLSessionTask = { [weak self] session, request, data in
-                guard let instrumentation = self else {
+                guard let instrumentation = self, !Self.isDelegatelessBackground(session) else {
                     return imp(session, #selector(URLSession.uploadTask(with:from:)), request, data)
                 }
                 let (sessionTaskId, requestToUse) = instrumentation.prepareAndLogRequest(request, injectHeaders: true)
@@ -564,7 +564,7 @@ public class URLSessionInstrumentation {
             let imp = unsafeBitCast(originalIMP, to: UploadWithFileIMP.self)
             
             let block: @convention(block) (URLSession, URLRequest, URL) -> URLSessionTask = { [weak self] session, request, fileURL in
-                guard let instrumentation = self else {
+                guard let instrumentation = self, !Self.isDelegatelessBackground(session) else {
                     return imp(session, #selector(URLSession.uploadTask(with:fromFile:)), request, fileURL)
                 }
                 let (sessionTaskId, requestToUse) = instrumentation.prepareAndLogRequest(request, injectHeaders: true)
@@ -1351,9 +1351,20 @@ public class URLSessionInstrumentation {
         objc_setAssociatedObject(task, &Self.loggedKey, true, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     
+    /// A background session rejects a task-level delegate (NSGenericException, aborting the app), and
+    /// without a session delegate its tasks report completion to no one, so a span started for them never ends.
+    private static func isDelegatelessBackground(_ session: URLSession?) -> Bool {
+        guard let session = session else { return false }
+        return session.delegate == nil && session.configuration.identifier != nil
+    }
+
     private func urlSessionTaskWillResume(_ task: URLSessionTask) {
       // AV Asset Tasks cannot be auto instrumented, they dont include request attributes, skip them
       guard !Self.AVTaskClassList.contains(where: { task.isKind(of: $0) }) else {
+        return
+      }
+
+      if task.responds(to: NSSelectorFromString("session")), Self.isDelegatelessBackground(task.value(forKey: "session") as? URLSession) {
         return
       }
 

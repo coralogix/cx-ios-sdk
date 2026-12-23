@@ -31,6 +31,11 @@ omitted; the focus here is user-facing behavior changes.
 ### Fixed
 - When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
 
+## [2.27.2] - 2026-12-22
+
+### Fixed
+- Network instrumentation no longer crashes the app when a background `URLSession` without a delegate creates a task, as some third-party SDKs do on first launch. Requests from such sessions are not reported.
+
 ## [2.27.1] - 2026-12-10
 
 ### Fixed
