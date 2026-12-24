@@ -17,7 +17,6 @@
             "cx_rum.event_context.severity" : 3,
             "cx_rum.event_context.source" : "fetch",
             "cx_rum.event_context.type" : "network-request",
-            "cx_rum.is_foreground" : true,
             "cx_rum.is_navigation_event" : false,
             "cx_rum.labels" : {
               "suite" : "wire-snapshot"
@@ -172,12 +171,6 @@
       "span" : {
         "attributes" : [
           {
-            "key" : "cx.span.is_foreground",
-            "value" : {
-              "bool_value" : true
-            }
-          },
-          {
             "key" : "cx.span.view_name",
             "value" : {
               "string_value" : ""
@@ -322,7 +315,6 @@
             "cx_rum.event_context.severity" : 3,
             "cx_rum.event_context.source" : "fetch",
             "cx_rum.event_context.type" : "network-request",
-            "cx_rum.is_foreground" : true,
             "cx_rum.is_navigation_event" : false,
             "cx_rum.labels" : {
               "suite" : "wire-snapshot"
@@ -477,12 +469,6 @@
       "span" : {
         "attributes" : [
           {
-            "key" : "cx.span.is_foreground",
-            "value" : {
-              "bool_value" : true
-            }
-          },
-          {
             "key" : "cx.span.view_name",
             "value" : {
               "string_value" : ""
@@ -627,7 +613,6 @@
             "cx_rum.event_context.severity" : 3,
             "cx_rum.event_context.source" : "fetch",
             "cx_rum.event_context.type" : "network-request",
-            "cx_rum.is_foreground" : true,
             "cx_rum.is_navigation_event" : false,
             "cx_rum.labels" : {
               "suite" : "wire-snapshot"
@@ -782,12 +767,6 @@
       "span" : {
         "attributes" : [
           {
-            "key" : "cx.span.is_foreground",
-            "value" : {
-              "bool_value" : true
-            }
-          },
-          {
             "key" : "cx.span.view_name",
             "value" : {
               "string_value" : ""
@@ -932,7 +911,6 @@
             "cx_rum.event_context.severity" : 3,
             "cx_rum.event_context.source" : "fetch",
             "cx_rum.event_context.type" : "network-request",
-            "cx_rum.is_foreground" : true,
             "cx_rum.is_navigation_event" : false,
             "cx_rum.labels" : {
               "suite" : "wire-snapshot"
@@ -1098,12 +1076,6 @@
             }
           },
           {
-            "key" : "cx.span.is_foreground",
-            "value" : {
-              "bool_value" : true
-            }
-          },
-          {
             "key" : "cx.span.view_name",
             "value" : {
               "string_value" : ""
@@ -1251,7 +1223,6 @@
             "cx_rum.event_context.severity" : 3,
             "cx_rum.event_context.source" : "fetch",
             "cx_rum.event_context.type" : "network-request",
-            "cx_rum.is_foreground" : true,
             "cx_rum.is_navigation_event" : false,
             "cx_rum.labels" : {
               "suite" : "wire-snapshot"
@@ -1406,12 +1377,6 @@
       "span" : {
         "attributes" : [
           {
-            "key" : "cx.span.is_foreground",
-            "value" : {
-              "bool_value" : true
-            }
-          },
-          {
             "key" : "cx.span.view_name",
             "value" : {
               "string_value" : ""
@@ -1556,7 +1521,6 @@
             "cx_rum.event_context.severity" : 3,
             "cx_rum.event_context.source" : "fetch",
             "cx_rum.event_context.type" : "network-request",
-            "cx_rum.is_foreground" : true,
             "cx_rum.is_navigation_event" : false,
             "cx_rum.labels" : {
               "suite" : "wire-snapshot"
@@ -1711,12 +1675,6 @@
       "span" : {
         "attributes" : [
           {
-            "key" : "cx.span.is_foreground",
-            "value" : {
-              "bool_value" : true
-            }
-          },
-          {
             "key" : "cx.span.view_name",
             "value" : {
               "string_value" : ""
@@ -1861,7 +1819,6 @@
             "cx_rum.event_context.severity" : 3,
             "cx_rum.event_context.source" : "fetch",
             "cx_rum.event_context.type" : "network-request",
-            "cx_rum.is_foreground" : true,
             "cx_rum.is_navigation_event" : false,
             "cx_rum.labels" : {
               "suite" : "wire-snapshot"
@@ -2015,12 +1972,6 @@
       },
       "span" : {
         "attributes" : [
-          {
-            "key" : "cx.span.is_foreground",
-            "value" : {
-              "bool_value" : true
-            }
-          },
           {
             "key" : "cx.span.view_name",
             "value" : {

@@ -496,19 +496,6 @@ let options = CoralogixExporterOptions(coralogixDomain: CORALOGIX-DOMAIN,
 #### Foreground and background events in `beforeSend` (`isForeground`)
 Available in 2.28.0 and later. Every event carries `isForeground` (read-only): `true` if the app was in the foreground when the event happened, `false` if it was in the background. The event sent when the app moves to the background is `false`, and a crash reported on the next launch carries the state the app was in when it crashed. A missing value means the state is not known, not that the app was in the foreground. A value written to it in `beforeSend` is ignored.
 
-To drop background events, keep the event sent when the app moves to the background, and keep crashes. That event carries the session's latest counts of actions, screens and errors, which are lost if you drop it. Crashes often happen in the background.
-
-```swift
-beforeSend: { cxRum in
-    let lifeCycle = cxRum["life_cycle_context"] as? [String: Any]
-    let error = cxRum["error_context"] as? [String: Any]
-    let keep = cxRum["isForeground"] as? Bool != false
-        || lifeCycle?["event_name"] as? String == "appDidEnterBackgroundNotification"
-        || error?["is_crash"] as? Bool == true
-    return keep ? cxRum : nil
-}
-```
-
 #### Masked interactions in `beforeSend` (`is_masked_element`)
 Every user-interaction event carries `interaction_context.is_masked_element` — the SDK's own observation that the interaction targeted **deliberately masked** content: a `cxMask` view, anything inside one, a SwiftUI `.cxMask()`, or a sensitive field. By default (matching the Browser SDK) only `target_element_inner_text` is redacted to `***` on a masked interaction; identity fields and coordinates are reported as-is. Anything stricter is yours to express here, where it stays auditable in your own code.
 

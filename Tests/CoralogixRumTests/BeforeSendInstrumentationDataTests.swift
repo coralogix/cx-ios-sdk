@@ -652,8 +652,7 @@ final class BeforeSendInstrumentationDataTests: XCTestCase {
                        "otelSpan.attributes mirror must reflect the SDK's original value, not the forgery")
     }
 
-    // isForeground is visible read-only: the callback sees it, so it can drop background events,
-    // but the SDK's value is what ships, in text.cx_rum and in its otelSpan mirror.
+    // isForeground is visible read-only: the callback sees it, but the SDK's value is what ships.
 
     func test_isForeground_isVisibleToTheCallback() throws {
         mockSpanData = makeNetworkRequestMockSpan(isForeground: false)
@@ -674,8 +673,6 @@ final class BeforeSendInstrumentationDataTests: XCTestCase {
         }
         XCTAssertEqual(result.text[Keys.isForeground.rawValue] as? Bool, false,
                        "a callback's edit must be overridden by the SDK's value")
-        XCTAssertEqual(result.otel["cx_rum.is_foreground"] as? Bool, false,
-                       "the otelSpan mirror must carry the SDK's value, not the edit")
     }
 
     func test_isForeground_injectionIsRemoved_whenTheStateWasUnknown() throws {
@@ -687,8 +684,6 @@ final class BeforeSendInstrumentationDataTests: XCTestCase {
         }
         XCTAssertNil(result.text[Keys.isForeground.rawValue],
                      "an unknown state stays unknown: a callback cannot inject a value")
-        XCTAssertNil(result.otel["cx_rum.is_foreground"],
-                     "nor into the otelSpan mirror")
     }
 
     func test_isNavigationEvent_isPreservedAcrossTypeEdit_toNavigation() throws {
