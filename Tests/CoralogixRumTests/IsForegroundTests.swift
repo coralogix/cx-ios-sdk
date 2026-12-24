@@ -1,0 +1,310 @@
+//
+//  IsForegroundTests.swift
+//  CoralogixRumTests
+//
+
+import XCTest
+import CoralogixInternal
+@testable import Coralogix
+
+// MARK: - AppStateManager
+
+final class AppStateManagerTests: XCTestCase {
+
+    func test_transitions_reportEachState_andNotifyOncePerChange() {
+        let sut = AppStateManager(readInitialState: { true })
+        var changes = 0
+        sut.onChange = { changes += 1 }
+
+        sut.enterBackground()
+        XCTAssertEqual(sut.isForeground, false)
+        sut.enterBackground()
+        sut.enterForeground()
+
+        XCTAssertEqual(sut.isForeground, true)
+        XCTAssertEqual(changes, 2, "a repeated state is not a change")
+    }
+
+    func test_initialState_onScreen_isForeground() {
+        XCTAssertEqual(AppStateManager.isForegroundState(.active, opening: .notOpening), true)
+        XCTAssertEqual(AppStateManager.isForegroundState(.inactive, opening: .notOpening), true,
+                       "inactive is on screen: launching, or under Control Center")
+    }
+
+    /// An app with scenes reads `.background` while its launch is opening, even when the user is
+    /// opening it: the SDK is usually initialized right there.
+    func test_initialState_backgroundWhileAUserLaunchIsOpening_isForeground() {
+        XCTAssertEqual(AppStateManager.isForegroundState(.background, opening: .user), true)
+    }
+
+    func test_initialState_backgroundOfASystemStartOrAnOpenedApp_isBackground() {
+        XCTAssertEqual(AppStateManager.isForegroundState(.background, opening: .system), false)
+        XCTAssertEqual(AppStateManager.isForegroundState(.background, opening: .notOpening), false)
+    }
+
+    /// A launch whose task role cannot be read (tvOS) or is not one the SDK knows: guessing either
+    /// way would label every event of a background launch, so the flag stays out.
+    func test_initialState_backgroundOfAnUndeterminedLaunch_isUnknown() {
+        XCTAssertNil(AppStateManager.isForegroundState(.background, opening: .undetermined))
+    }
+
+    /// From React Native the SDK is initialized off the main thread, after the app became active.
+    func test_madeOffTheMainThread_takesTheLastKnownStateAtOnce() throws {
+        let sut = try makeOffTheMainThread(readInitialState: { false }, lastKnownState: { true })
+        XCTAssertEqual(sut.isForeground, true, "the init event must not wait for the main thread")
+    }
+
+    func test_madeOffTheMainThread_withNothingKnown_waitsForTheMainThreadRead() throws {
+        let sut = try makeOffTheMainThread(readInitialState: { true }, lastKnownState: { nil })
+        XCTAssertNil(sut.isForeground, "applicationState can only be read on the main thread")
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(sut.isForeground, true, "the read scheduled on the main thread fills the state")
+    }
+
+    func test_madeOffTheMainThread_aTransitionBeforeTheInitialRead_wins() throws {
+        let sut = try makeOffTheMainThread(readInitialState: { true }, lastKnownState: { nil })
+        sut.enterBackground()
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        XCTAssertEqual(sut.isForeground, false, "the initial read only fills an unknown state")
+    }
+
+    /// A semaphore, not an expectation: waiting on an expectation runs the main run loop, which
+    /// would let the scheduled initial read run before the test looks.
+    private func makeOffTheMainThread(readInitialState: @escaping () -> Bool?,
+                                      lastKnownState: @escaping () -> Bool?) throws -> AppStateManager {
+        var made: AppStateManager?
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            made = AppStateManager(readInitialState: readInitialState, lastKnownState: lastKnownState)
+            done.signal()
+        }
+        done.wait()
+        return try XCTUnwrap(made)
+    }
+}
+
+// MARK: - Payload
+
+final class IsForegroundPayloadTests: XCTestCase {
+
+    func test_stampedState_isSentAtTheCxRumTopLevel() throws {
+        XCTAssertEqual(try payload(stamped: true)[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertEqual(try payload(stamped: false)[Keys.isForeground.rawValue] as? Bool, false)
+    }
+
+    func test_unknownState_isLeftOut_notSentAsForeground() throws {
+        let cxRum = try payload(stamped: nil)
+        XCTAssertFalse(cxRum.keys.contains(Keys.isForeground.rawValue),
+                       "a missing flag means unknown; defaulting it would claim a state nobody saw")
+    }
+
+    func test_sessionRecord_keepsTheState_andAnOlderRecordDecodesAsUnknown() throws {
+        var record = SessionSnapshotRecord.empty(sessionId: "s1")
+        record.isForeground = false
+        let decoded = try XCTUnwrap(record.json.flatMap(SessionSnapshotRecord.init(json:)))
+        XCTAssertEqual(decoded.isForeground, false)
+
+        let olderVersion = #"{"sessionId":"s1","errorCount":0,"viewCount":0,"actionCount":0,"hasRecording":false}"#
+        let legacy = try XCTUnwrap(SessionSnapshotRecord(json: olderVersion))
+        XCTAssertNil(legacy.isForeground)
+        XCTAssertEqual(legacy.sessionId, "s1", "control: the older record still decodes")
+    }
+
+    private func payload(stamped isForeground: Bool?) throws -> [String: Any] {
+        var attributes: [String: Any] = [
+            Keys.severity.rawValue: AttributeValue("3"),
+            Keys.eventType.rawValue: AttributeValue(CoralogixEventType.log.rawValue),
+            Keys.source.rawValue: AttributeValue("code"),
+            Keys.environment.rawValue: AttributeValue("prod"),
+            Keys.sessionId.rawValue: AttributeValue("session_001"),
+            Keys.sessionCreationDate.rawValue: AttributeValue(1609459200)
+        ]
+        // As production stamps it: a bool attribute, read back through its String description.
+        if let isForeground { attributes[Keys.spanIsForeground.rawValue] = AttributeValue.bool(isForeground) }
+        let otel = MockSpanData(attributes: attributes, startTime: Date(), endTime: Date(),
+                                spanId: "20", traceId: "30", name: "testSpan", kind: 1)
+        let options = CoralogixExporterOptions(coralogixDomain: .US2, userContext: nil, environment: "PROD",
+                                               application: "TestApp-iOS", version: "1.0",
+                                               publicKey: "token", debug: true)
+        let viewManager = ViewManager(keyChain: MockKeyChain())
+        let builder = CxRumBuilder(otel: otel,
+                                   versionMetadata: VersionMetadata(appName: "Test", appVersion: "1.0"),
+                                   sessionManager: MockSessionManager(),
+                                   viewManager: viewManager,
+                                   networkManager: NetworkManager(),
+                                   options: options)
+        let cxRum = try XCTUnwrap(builder.build())
+        var payloadBuilder = CxRumPayloadBuilder(rum: cxRum, viewManager: viewManager)
+        return payloadBuilder.build()
+    }
+}
+
+// MARK: - End to end
+
+final class IsForegroundEventTests: XCTestCase {
+    private var rum: CoralogixRum?
+    private let uploader = CapturingSpanUploader()
+
+    override func tearDownWithError() throws {
+        rum?.shutdown()
+        rum = nil
+        CoralogixRum.isInitialized = false
+        CoralogixRum.mobileSDK = MobileSDK(sdkFramework: .swift)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    func test_backgroundEvent_andEventsWhileInBackground_areNotForeground_untilTheAppReturns() throws {
+        let rum = try start()
+        rum.log(severity: .info, message: "before-background")
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        rum.log(severity: .info, message: "while-in-background")
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        rum.log(severity: .info, message: "after-return")
+
+        let background = try XCTUnwrap(waitForEvent { Self.lifeCycleType(of: $0) == Keys.appDidEnterBackgroundNotification.rawValue })
+        XCTAssertEqual(background[Keys.isForeground.rawValue] as? Bool, false,
+                       "the event sent when the app goes to the background is not foreground")
+        XCTAssertEqual(try log("before-background")[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertEqual(try log("while-in-background")[Keys.isForeground.rawValue] as? Bool, false)
+        XCTAssertEqual(try log("after-return")[Keys.isForeground.rawValue] as? Bool, true)
+    }
+
+    /// The background notification flushes the batch, so this log is exported after the state turned
+    /// to background: it must still report the state it was made in.
+    func test_eventMadeInForeground_exportedAfterTheAppWentToBackground_staysForeground() throws {
+        let rum = try start()
+        rum.log(severity: .info, message: "made-in-foreground")
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+
+        XCTAssertEqual(try log("made-in-foreground")[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertEqual(rum.coralogixExporter?.getAppStateManager().isForeground, false,
+                       "control: the app was in the background when the log was exported")
+    }
+
+    /// React Native and Flutter report through the same entry points, which stamp the state when the
+    /// bridge call arrives.
+    func test_reactNativeEvents_carryTheStateTheyArriveIn() throws {
+        try assertHybridEventsCarryTheStateTheyArriveIn(.reactNative(version: "1.0.0"))
+    }
+
+    func test_flutterEvents_carryTheStateTheyArriveIn() throws {
+        try assertHybridEventsCarryTheStateTheyArriveIn(.flutter(version: "1.0.0"))
+    }
+
+    /// A native request is stamped when it starts, with the view and the user.
+    func test_networkSpan_takesTheStateAtRequestStart() throws {
+        let rum = try start()
+        rum.coralogixExporter?.getAppStateManager().enterBackground()
+        let builder = rum.tracerProvider().spanBuilder(spanName: "network")
+        let url = try XCTUnwrap(URL(string: "https://example.com/start"))
+        CoralogixRum.spanCustomizationStatic(request: URLRequest(url: url), spanBuilder: builder)
+        rum.coralogixExporter?.getAppStateManager().enterForeground()
+        let span = builder.startSpan()
+        defer { span.end() }
+
+        let attributes = try XCTUnwrap((span as? any ReadableSpan)?.toSpanData().attributes)
+        XCTAssertNotNil(attributes[Keys.sessionId.rawValue], "precondition: the request was customized with a live session")
+        XCTAssertEqual(attributes[Keys.spanIsForeground.rawValue]?.description, "false",
+                       "the state when the request started, not when its span was opened later")
+    }
+
+    /// A first read that came out wrong (the SDK initialized again while the app was coming back)
+    /// is corrected as soon as the app is on screen, and the become-active event already says so.
+    func test_becomingActive_correctsAWrongState_beforeItsLifeCycleEvent() throws {
+        let rum = try start()
+        rum.coralogixExporter?.getAppStateManager().enterBackground()
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+
+        let isBecomeActive = { (cxRum: [String: Any]) in
+            Self.lifeCycleType(of: cxRum) == Keys.appDidBecomeActiveNotification.rawValue
+        }
+        let active = try XCTUnwrap(waitForEvent(where: isBecomeActive))
+        XCTAssertEqual(active[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertEqual(rum.coralogixExporter?.getAppStateManager().isForeground, true)
+        XCTAssertEqual(uploader.cxRumPayloads().filter(isBecomeActive).count, 1,
+                       "one observer emits the become-active event")
+    }
+
+    func test_aChangeOfState_isWrittenToTheLiveSessionRecord() throws {
+        let rum = try start()
+        let exporter = try XCTUnwrap(rum.coralogixExporter)
+        let sessionId = try XCTUnwrap(rum.sessionManager?.currentSessionId)
+
+        exporter.getAppStateManager().enterBackground()
+        exporter.sessionRecorder.waitForPendingWrites()
+
+        XCTAssertEqual(exporter.getSessionManager().snapshotStore.record(for: sessionId)?.isForeground, false,
+                       "a crash right now must find the state in its session's record")
+    }
+
+    // MARK: Helpers
+
+    private func assertHybridEventsCarryTheStateTheyArriveIn(_ framework: SdkFramework) throws {
+        let rum = try start(sdkFramework: framework)
+        rum.coralogixExporter?.getAppStateManager().enterBackground()
+        // The overload the React Native and Flutter bridges call for a JS / Dart error.
+        rum.reportError(message: "hybrid-in-background", stackTrace: [], errorType: "Error")
+        rum.setNetworkRequestContext(dictionary: [
+            Keys.url.rawValue: "https://example.com/hybrid-in-background",
+            Keys.host.rawValue: "example.com",
+            Keys.method.rawValue: "GET",
+            Keys.statusCode.rawValue: 200,
+            Keys.schema.rawValue: "https"
+        ])
+
+        let error = try XCTUnwrap(waitForEvent { Self.errorMessage(of: $0) == "hybrid-in-background" },
+                                  "\(framework): the error must be uploaded")
+        XCTAssertEqual(error[Keys.isForeground.rawValue] as? Bool, false, "\(framework)")
+        let network = try XCTUnwrap(waitForEvent { Self.eventType(of: $0) == CoralogixEventType.networkRequest.rawValue },
+                                    "\(framework): the network request must be uploaded")
+        XCTAssertEqual(network[Keys.isForeground.rawValue] as? Bool, false, "\(framework)")
+    }
+
+    private func start(sdkFramework: SdkFramework = .swift) throws -> CoralogixRum {
+        let options = CoralogixExporterOptions(coralogixDomain: .US2, userContext: nil, environment: "TEST",
+                                               application: "TestApp-iOS", version: "1.0",
+                                               publicKey: "test-token", ignoreUrls: [], ignoreErrors: [],
+                                               labels: [:], sessionSampleRate: 100, debug: false)
+        let rum = CoralogixRum(options: options, sdkFramework: sdkFramework)
+        self.rum = rum
+        try XCTUnwrap(rum.coralogixExporter).spanUploader = uploader
+        // A known start, whatever state the simulator reports to the test runner.
+        rum.coralogixExporter?.getAppStateManager().enterForeground()
+        return rum
+    }
+
+    private func log(_ message: String) throws -> [String: Any] {
+        try XCTUnwrap(waitForEvent { Self.logMessage(of: $0) == message }, "log \"\(message)\" must be uploaded")
+    }
+
+    private func waitForEvent(timeout: TimeInterval = 5, where matches: ([String: Any]) -> Bool) -> [String: Any]? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let match = uploader.cxRumPayloads().first(where: matches) { return match }
+            (OpenTelemetry.instance.tracerProvider as? TracerProviderSdk)?.forceFlush(timeout: 1)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while Date() < deadline
+        return nil
+    }
+
+    private static func lifeCycleType(of cxRum: [String: Any]) -> String? {
+        (cxRum[Keys.lifeCycleContext.rawValue] as? [String: Any])?[Keys.eventName.rawValue] as? String
+    }
+
+    private static func logMessage(of cxRum: [String: Any]) -> String? {
+        (cxRum[Keys.logContext.rawValue] as? [String: Any])?[Keys.message.rawValue] as? String
+    }
+
+    private static func errorMessage(of cxRum: [String: Any]) -> String? {
+        (cxRum[Keys.errorContext.rawValue] as? [String: Any])?[Keys.errorMessage.rawValue] as? String
+    }
+
+    private static func eventType(of cxRum: [String: Any]) -> String? {
+        (cxRum[Keys.eventContext.rawValue] as? [String: Any])?[Keys.type.rawValue] as? String
+    }
+}

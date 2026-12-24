@@ -149,8 +149,18 @@ class CxRumBuilder {
                      // CX-44687: pure function of current event type — no cross-event state.
                      isNavigationEvent: eventContext.type == .navigation,
                      viewNumber: resolvedViewNumber,
-                     viewName: frozenViewName
+                     viewName: frozenViewName,
+                     isForeground: Self.frozenIsForeground(from: otel)
         )
+    }
+
+    /// The app's state stamped at span creation, never the live one: an event reports the state it
+    /// was made in. nil when the span carries none.
+    private static func frozenIsForeground(from otel: SpanDataProtocol) -> Bool? {
+        guard let raw = otel.getAttribute(forKey: Keys.spanIsForeground.rawValue) else { return nil }
+        if let boolValue = raw as? Bool { return boolValue }
+        if let stringValue = raw as? String { return Bool(stringValue) }
+        return nil
     }
 
     /// `getAttribute` returns the `AttributeValue` String description; accept Int too for mocks.

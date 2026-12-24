@@ -80,6 +80,7 @@
             "type" : "network-request"
           },
           "fingerPrint" : "<volatile>",
+          "isForeground" : true,
           "isNavigationEvent" : false,
           "labels" : {
             "suite" : "wire-snapshot"
@@ -377,6 +378,7 @@
             "type" : "network-request"
           },
           "fingerPrint" : "<volatile>",
+          "isForeground" : true,
           "isNavigationEvent" : false,
           "labels" : {
             "suite" : "wire-snapshot"
@@ -674,6 +676,7 @@
             "type" : "network-request"
           },
           "fingerPrint" : "<volatile>",
+          "isForeground" : true,
           "isNavigationEvent" : false,
           "labels" : {
             "suite" : "wire-snapshot"
@@ -970,6 +973,7 @@
             "type" : "network-request"
           },
           "fingerPrint" : "<volatile>",
+          "isForeground" : true,
           "isNavigationEvent" : false,
           "labels" : {
             "suite" : "wire-snapshot"
@@ -1282,6 +1286,7 @@
             "type" : "network-request"
           },
           "fingerPrint" : "<volatile>",
+          "isForeground" : true,
           "isNavigationEvent" : false,
           "labels" : {
             "suite" : "wire-snapshot"
@@ -1579,6 +1584,7 @@
             "type" : "network-request"
           },
           "fingerPrint" : "<volatile>",
+          "isForeground" : true,
           "isNavigationEvent" : false,
           "labels" : {
             "suite" : "wire-snapshot"
@@ -1876,6 +1882,7 @@
             "type" : "network-request"
           },
           "fingerPrint" : "<volatile>",
+          "isForeground" : true,
           "isNavigationEvent" : false,
           "labels" : {
             "suite" : "wire-snapshot"
