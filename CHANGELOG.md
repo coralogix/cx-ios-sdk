@@ -11,7 +11,7 @@ omitted; the focus here is user-facing behavior changes.
 ## [2.28.0] - 2026-12-23
 
 ### Added
-- Every event now carries `isForeground`: whether the app was in the foreground when the event happened, including crashes reported on the next launch. It is read-only in `beforeSend`, where you can use it to drop background events.
+- Every event, including a crash reported on the next launch, now carries a read-only `isForeground` that says whether the app was in the foreground when it happened, so `beforeSend` can drop background events.
 
 ## [2.27.2] - 2026-12-22
 
