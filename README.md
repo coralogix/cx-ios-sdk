@@ -496,14 +496,16 @@ let options = CoralogixExporterOptions(coralogixDomain: CORALOGIX-DOMAIN,
 #### Foreground and background events in `beforeSend` (`isForeground`)
 Available in 2.28.0 and later. Every event carries `isForeground` (read-only): `true` if the app was in the foreground when the event happened, `false` if it was in the background. The event sent when the app moves to the background is `false`, and a crash reported on the next launch carries the state the app was in when it crashed. A missing value means the state is not known, not that the app was in the foreground. A value written to it in `beforeSend` is ignored.
 
-For example, to drop every event that happened in the background:
+To drop background events, keep the event sent when the app moves to the background, and keep crashes. That event carries the session's latest counts of actions, screens and errors, which are lost if you drop it. Crashes often happen in the background.
 
 ```swift
 beforeSend: { cxRum in
-    if cxRum["isForeground"] as? Bool == false {
-        return nil
-    }
-    return cxRum
+    let lifeCycle = cxRum["life_cycle_context"] as? [String: Any]
+    let error = cxRum["error_context"] as? [String: Any]
+    let keep = cxRum["isForeground"] as? Bool != false
+        || lifeCycle?["event_name"] as? String == "appDidEnterBackgroundNotification"
+        || error?["is_crash"] as? Bool == true
+    return keep ? cxRum : nil
 }
 ```
 
