@@ -199,6 +199,10 @@ public enum Keys: String {
     // Span-attr slots (not wire keys): view frozen at creation, read back at export.
     case spanViewName = "cx.span.view_name"
     case spanViewNumber = "cx.span.view_number"
+    // cx_rum top level, camelCase like isNavigationEvent: the browser, mobile and TV SDKs share the name.
+    case isForeground
+    // Span-attr slot (not a wire key): the app's foreground state frozen at creation.
+    case spanIsForeground = "cx.span.is_foreground"
     case threads
     case httpResponseBodySize = "http_response_body_size"
     case stackTrace

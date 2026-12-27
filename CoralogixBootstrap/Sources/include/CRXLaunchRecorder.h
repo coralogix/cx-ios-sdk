@@ -46,6 +46,18 @@ NS_ASSUME_NONNULL_BEGIN
 /// including ones not classified here — returns `NO`.
 + (BOOL)isSystemStartTaskRole:(NSInteger)role;
 
+/// Whether `role` is the one a launch the user started runs under (`TASK_FOREGROUND_APPLICATION`).
++ (BOOL)isUserStartTaskRole:(NSInteger)role;
+
+/// The process's `task_role_t`, read now, or `nil` if it cannot be read (always on tvOS). Unlike
+/// `launchTaskRole`, it can be read during `didFinishLaunching`, where an app usually initializes the
+/// SDK before that property is recorded.
+@property (class, nonatomic, readonly, nullable) NSNumber *currentTaskRole;
+
+/// Whether the app is in the foreground as the notifications since `+load` left it (`BOOL`), or
+/// `nil` before the first one. Readable from any thread, unlike `UIApplication.applicationState`.
+@property (class, nonatomic, readonly, nullable) NSNumber *lastKnownForeground;
+
 /// Returns `YES` exactly once per process. A process has one launch, but the SDK can be
 /// initialized more than once in it (shutdown and re-init, a Flutter hot restart); without a
 /// process-wide claim every init would report that one launch again.
