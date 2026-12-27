@@ -7,6 +7,7 @@
 import XCTest
 import Foundation
 
+import CoralogixInternal
 @testable import Coralogix
 
 final class SpanDataToOtlpConverterTests: XCTestCase {
@@ -273,6 +274,15 @@ final class SpanDataToOtlpConverterTests: XCTestCase {
         }
     }
     
+    func testConvert_keepsTheForegroundStampFromTheCustomer() {
+        let spanData = createTestSpanData(
+            attributes: [Keys.spanIsForeground.rawValue: .bool(true), "test.bool": .bool(true)]
+        )
+        let otlpSpan = SpanDataToOtlpConverter.convert(spans: [spanData]).resourceSpans[0].scopeSpans[0].spans[0]
+        XCTAssertEqual(otlpSpan.attributes.map(\.key), ["test.bool"])
+        XCTAssertEqual(otlpSpan.droppedAttributesCount, 0, "left out by the SDK is not dropped by a limit")
+    }
+
     func testConvertStringArrayAttribute() {
         let spanData = createTestSpanData(
             attributes: ["test.strings": .stringArray(["a", "b", "c"])]

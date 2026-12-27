@@ -1,0 +1,123 @@
+//
+//  AppStateManager.swift
+//  Coralogix
+//
+
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(CoralogixBootstrap)
+// SPM builds the bootstrap as its own module; under CocoaPods it is part of this pod.
+import CoralogixBootstrap
+#endif
+
+/// The app's foreground state, cached so a span made on any thread can freeze it at creation:
+/// `UIApplication.applicationState` may only be read on the main thread.
+///
+/// nil while the state is not known, so an event made then leaves the flag out rather than
+/// guessing. `inactive` counts as foreground: the app is on screen, as during launch or under
+/// Control Center.
+final class AppStateManager {
+    /// Where a launch that has not opened yet came from, as far as the process's task role tells.
+    enum OpeningLaunch {
+        case notOpening
+        case user
+        case system
+        case undetermined
+    }
+
+    private static let sceneManifestKey = "UIApplicationSceneManifest"
+
+    private let lock = NSLock()
+    private var _isForeground: Bool?
+    private var _onChange: (() -> Void)?
+    private let readInitialState: () -> Bool?
+
+    /// Runs after every change, outside the lock, on the thread that made it.
+    var onChange: (() -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onChange }
+        set { lock.lock(); defer { lock.unlock() }; _onChange = newValue }
+    }
+
+    var isForeground: Bool? {
+        lock.lock(); defer { lock.unlock() }
+        return _isForeground
+    }
+
+    /// - Parameters:
+    ///   - readInitialState: reads the state on the main thread.
+    ///   - lastKnownState: the state as any thread can read it, for an SDK initialized off the
+    ///     main thread; when it is not known either, the main-thread read is scheduled.
+    init(readInitialState: @escaping () -> Bool? = AppStateManager.readLiveState,
+         lastKnownState: () -> Bool? = AppStateManager.lastKnownState) {
+        self.readInitialState = readInitialState
+        if Thread.isMainThread {
+            fill(readInitialState())
+        } else if let known = lastKnownState() {
+            fill(known)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.fill(self.readInitialState())
+            }
+        }
+    }
+
+    func enterForeground() {
+        update { _ in true }
+    }
+
+    func enterBackground() {
+        update { _ in false }
+    }
+
+    /// In an app with scenes UIKit reports `.background` while the launch is opening, whoever
+    /// started it: only a launch the user started is the foreground then, and one nothing can tell
+    /// apart stays unknown. Any other `.background` is real.
+    static func isForegroundState(_ state: UIApplication.State, opening: OpeningLaunch) -> Bool? {
+        guard state == .background else { return true }
+        switch opening {
+        case .user: return true
+        case .undetermined: return nil
+        case .notOpening, .system: return false
+        }
+    }
+
+    /// Main thread only.
+    static func readLiveState() -> Bool? {
+        isForegroundState(UIApplication.shared.applicationState, opening: openingLaunch())
+    }
+
+    static func lastKnownState() -> Bool? {
+        CRXLaunchRecorder.lastKnownForeground?.boolValue
+    }
+
+    /// An app without scenes reports a user launch as `.inactive`, so its `.background` is real.
+    static func openingLaunch() -> OpeningLaunch {
+        guard Bundle.main.object(forInfoDictionaryKey: sceneManifestKey) != nil,
+              !CRXLaunchRecorder.hasRecordedFirstActivation,
+              !CRXLaunchRecorder.launchWasInterrupted else { return .notOpening }
+        guard let role = CRXLaunchRecorder.currentTaskRole?.intValue else { return .undetermined }
+        if CRXLaunchRecorder.isSystemStartTaskRole(role) { return .system }
+        if CRXLaunchRecorder.isUserStartTaskRole(role) { return .user }
+        return .undetermined
+    }
+
+    /// Only fills an unknown state: a transition that arrived first already knows better.
+    private func fill(_ initial: Bool?) {
+        guard let initial else { return }
+        update { current in current ?? initial }
+    }
+
+    private func update(_ next: (Bool?) -> Bool) {
+        lock.lock()
+        let previous = _isForeground
+        _isForeground = next(previous)
+        let changed = _isForeground != previous
+        let onChange = _onChange
+        lock.unlock()
+        guard changed else { return }
+        onChange?()
+    }
+}

@@ -8,10 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
-## [2.28.0] - 2026-12-22
+## [2.29.0] - 2026-12-27
 
 ### Added
 - React Native and Flutter apps now report their framework version in `mobile_sdk.framework_version`.
+
+## [2.28.0] - 2026-12-23
+
+### Added
+- Every event, including a crash reported on the next launch, now carries a read-only `isForeground` that says whether the app was in the foreground when it happened.
 
 ## [2.27.2] - 2026-12-22
 

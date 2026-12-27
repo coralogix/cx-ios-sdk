@@ -234,6 +234,11 @@ extension CoralogixRum {
                 spanBuilder.setAttribute(key: Keys.spanViewNumber.rawValue, value: AttributeValue.int(viewNumber))
             }
         }
+
+        // The app's state at request-start, with the view. See addAppStateMetadata.
+        if let isForeground = instance.coralogixExporter?.getAppStateManager().isForeground {
+            spanBuilder.setAttribute(key: Keys.spanIsForeground.rawValue, value: isForeground)
+        }
     }
     
     /// Static handler so `URLSessionInstrumentationConfiguration` does not strongly retain a `CoralogixRum` instance across SDK reinitializations (CX-37986).
@@ -341,6 +346,11 @@ extension CoralogixRum {
         // so this is how the hybrid layer's own measurement becomes the reported duration.
         let durationMs = Self.coerceToDurationMs(dictionary[Keys.duration.rawValue])
         let span = getSpan(startTime: durationMs.map { Date(timeIntervalSinceNow: -$0 / 1000.0) })
+
+        // The app's state when the request started, echoed like the session: `getSpan` stamped the one at
+        // completion. Without an echo the state at the start is not known, so the flag is left out.
+        span.setAttribute(key: Keys.spanIsForeground.rawValue,
+                          value: Self.coerceToBool(dictionary[Keys.isForeground.rawValue]).map(AttributeValue.bool))
 
         let statusCodeInt = coerceToInt(dictionary[Keys.statusCode.rawValue])
         if let status = statusCodeInt {

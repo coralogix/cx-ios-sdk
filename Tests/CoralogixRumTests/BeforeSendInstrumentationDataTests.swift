@@ -43,11 +43,10 @@ final class BeforeSendInstrumentationDataTests: XCTestCase {
         mockMetricsManager = nil
     }
 
-    private func makeNetworkRequestMockSpan() -> MockSpanData {
+    private func makeNetworkRequestMockSpan(isForeground: Bool? = nil) -> MockSpanData {
         // network-request event type → instrumentation_data is emitted.
         // Covers all attributes that the cx_rum.* mirror reads.
-        return MockSpanData(
-            attributes: [
+        var attributes: [String: AttributeValue] = [
                 Keys.severity.rawValue: AttributeValue("3"),
                 Keys.eventType.rawValue: AttributeValue(CoralogixEventType.networkRequest.rawValue),
                 Keys.source.rawValue: AttributeValue("fetch"),
@@ -65,7 +64,10 @@ final class BeforeSendInstrumentationDataTests: XCTestCase {
                 SemanticAttributes.httpTarget.rawValue: AttributeValue("/orig"),
                 SemanticAttributes.httpScheme.rawValue: AttributeValue("https"),
                 SemanticAttributes.netPeerName.rawValue: AttributeValue("example.com")
-            ],
+        ]
+        if let isForeground { attributes[Keys.spanIsForeground.rawValue] = AttributeValue.bool(isForeground) }
+        return MockSpanData(
+            attributes: attributes,
             startTime: Date(),
             endTime: Date(),
             spanId: "20",
@@ -648,6 +650,40 @@ final class BeforeSendInstrumentationDataTests: XCTestCase {
                        "direct forgery of isNavigationEvent must be overridden by the readOnly restore — SDK's original value wins")
         XCTAssertEqual(result.otel["cx_rum.is_navigation_event"] as? Bool, false,
                        "otelSpan.attributes mirror must reflect the SDK's original value, not the forgery")
+    }
+
+    // isForeground is visible read-only: the callback sees it, but the SDK's value is what ships.
+
+    func test_isForeground_isVisibleToTheCallback() throws {
+        mockSpanData = makeNetworkRequestMockSpan(isForeground: false)
+        var seen: Any?
+        _ = try runSpan { cxRum in
+            seen = cxRum[Keys.isForeground.rawValue]
+            return cxRum
+        }
+        XCTAssertEqual(seen as? Bool, false, "beforeSend must see the state the event was made in")
+    }
+
+    func test_isForeground_editByTheCallback_isReverted() throws {
+        mockSpanData = makeNetworkRequestMockSpan(isForeground: false)
+        let result = try runSpan { cxRum in
+            var edit = cxRum
+            edit[Keys.isForeground.rawValue] = true
+            return edit
+        }
+        XCTAssertEqual(result.text[Keys.isForeground.rawValue] as? Bool, false,
+                       "a callback's edit must be overridden by the SDK's value")
+    }
+
+    func test_isForeground_injectionIsRemoved_whenTheStateWasUnknown() throws {
+        mockSpanData = makeNetworkRequestMockSpan(isForeground: nil)
+        let result = try runSpan { cxRum in
+            var edit = cxRum
+            edit[Keys.isForeground.rawValue] = true
+            return edit
+        }
+        XCTAssertNil(result.text[Keys.isForeground.rawValue],
+                     "an unknown state stays unknown: a callback cannot inject a value")
     }
 
     func test_isNavigationEvent_isPreservedAcrossTypeEdit_toNavigation() throws {

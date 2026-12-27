@@ -46,6 +46,7 @@ struct CxRumPayloadBuilder {
         addDeviceContext(to: &result)
         addDeviceState(to: &result)
         addProductAnalyticsFields(to: &result)
+        addAppState(to: &result)
     }
     
     private mutating func addConditionalContexts(to result: inout [String: Any]) {
@@ -157,6 +158,13 @@ struct CxRumPayloadBuilder {
         result[Keys.isNavigationEvent.rawValue] = rum.isNavigationEvent
         if let viewNumber = rum.viewNumber {
             result[Keys.viewNumber.rawValue] = viewNumber
+        }
+    }
+
+    // Omitted when unknown, so a consumer can tell it from foreground.
+    private func addAppState(to result: inout [String: Any]) {
+        if let isForeground = rum.isForeground {
+            result[Keys.isForeground.rawValue] = isForeground
         }
     }
     
