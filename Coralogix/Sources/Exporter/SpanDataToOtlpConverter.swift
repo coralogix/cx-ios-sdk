@@ -23,7 +23,8 @@ import CoralogixInternal
 struct SpanDataToOtlpConverter {
 
     /// Attributes the SDK stamps for its own payload, kept from the customer's `tracesExporter`.
-    private static let internalSpanAttributes: Set<String> = [Keys.spanIsForeground.rawValue]
+    private static let internalSpanAttributes: Set<String> = [Keys.spanIsForeground.rawValue,
+                                                              Keys.spanUIFramework.rawValue]
     
     /// Converts an array of SpanData to OTLP traces format, grouped by resource and scope.
     /// - Parameter spans: Array of SpanData to convert

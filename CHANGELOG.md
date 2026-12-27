@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.29.0] - 2026-12-27
+
+### Added
+- Events from native iOS apps now carry `mobile_sdk.ui_framework`: `swiftui` when the screen they happened on uses SwiftUI, `uikit` otherwise.
+
 ## [2.28.0] - 2026-12-23
 
 ### Added

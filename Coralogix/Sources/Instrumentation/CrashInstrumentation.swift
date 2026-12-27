@@ -378,6 +378,8 @@ extension CoralogixRum: StoredCrashSending {
         // The state the app was in when it happened, not the relaunch's: a record from an SDK that
         // did not keep it leaves the flag out.
         span.setAttribute(key: Keys.spanIsForeground.rawValue, value: counters.isForeground.map(AttributeValue.bool))
+        // The record does not keep the screen's UI framework, and the relaunch's would be wrong.
+        span.setAttribute(key: Keys.spanUIFramework.rawValue, value: nil as AttributeValue?)
         let versions: [(Keys, String?)] = [(.crashedAppName, counters.appName),
                                            (.crashedAppVersion, counters.appVersion),
                                            (.crashedOsVersion, counters.osVersion),

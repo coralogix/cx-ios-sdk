@@ -110,7 +110,11 @@ struct CxRumPayloadBuilder {
 
     private func addSdk(to result: inout [String: Any]) {
         let key = isTv ? Keys.tvSdk : Keys.mobileSdk
-        result[key.rawValue] = rum.mobileSDK.getDictionary()
+        var sdk = rum.mobileSDK.getDictionary()
+        if !isTv, let uiFramework = rum.uiFramework {
+            sdk[Keys.uiFramework.rawValue] = uiFramework
+        }
+        result[key.rawValue] = sdk
     }
 
     private func addVersionMetadata(to result: inout [String: Any]) {
