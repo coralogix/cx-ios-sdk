@@ -269,7 +269,8 @@ final class NetworkWireSnapshotTests: XCTestCase {
             Keys.fragments.rawValue: "/v1/hybrid",
             Keys.schema.rawValue: "https",
             Keys.traceId.rawValue: Self.hybridTraceId,
-            Keys.spanId.rawValue: Self.hybridSpanId
+            Keys.spanId.rawValue: Self.hybridSpanId,
+            Keys.isForeground.rawValue: true
         ])
         try assertWireSnapshot(named: "hybrid_set_network_request_context", url: url, isURLSessionSpan: false)
     }

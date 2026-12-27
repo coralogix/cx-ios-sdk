@@ -20,6 +20,9 @@ import Foundation
 
 /// Converts SpanData to OTLP JSON format.
 struct SpanDataToOtlpConverter {
+
+    /// Attributes the SDK stamps for its own payload, kept from the customer's `tracesExporter`.
+    private static let internalSpanAttributes: Set<String> = [Keys.spanIsForeground.rawValue]
     
     /// Converts an array of SpanData to OTLP traces format, grouped by resource and scope.
     /// - Parameter spans: Array of SpanData to convert
@@ -104,7 +107,7 @@ struct SpanDataToOtlpConverter {
             kind: OtlpSpanKind(from: span.kind),
             startTimeUnixNano: dateToUnixNanoString(span.startTime),
             endTimeUnixNano: dateToUnixNanoString(span.endTime),
-            attributes: convertAttributes(span.attributes),
+            attributes: convertAttributes(span.attributes.filter { !internalSpanAttributes.contains($0.key) }),
             events: span.events.map { convertEvent($0) },
             links: span.links.map { convertLink($0) },
             status: OtlpStatus(

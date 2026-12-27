@@ -5,9 +5,9 @@
 
 import Foundation
 
-/// One session as a crash in it must report it: its counters, the view it was on, and the app
-/// and OS it ran under. The context fields are optional so records written by earlier versions,
-/// which had counters only, still decode.
+/// One session as a crash in it must report it: its counters, the view it was on, the app and OS
+/// it ran under, and whether the app was in the foreground. The context fields are optional so
+/// records written by earlier versions, which had counters only, still decode.
 struct SessionSnapshotRecord: Codable, Equatable {
     let sessionId: String
     var errorCount: Int
@@ -19,6 +19,7 @@ struct SessionSnapshotRecord: Codable, Equatable {
     var appName: String? = nil
     var appVersion: String? = nil
     var osVersion: String? = nil
+    var isForeground: Bool? = nil
 }
 
 extension SessionSnapshotRecord {

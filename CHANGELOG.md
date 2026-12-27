@@ -31,6 +31,11 @@ omitted; the focus here is user-facing behavior changes.
 ### Fixed
 - When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
 
+## [2.28.0] - 2026-12-23
+
+### Added
+- Every event, including a crash reported on the next launch, now carries a read-only `isForeground` that says whether the app was in the foreground when it happened.
+
 ## [2.27.2] - 2026-12-22
 
 ### Fixed

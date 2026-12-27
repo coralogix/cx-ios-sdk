@@ -44,4 +44,6 @@ struct CxRum {
     let viewNumber: Int?
     // View frozen at span creation; nil → CxRumPayloadBuilder falls back to the live ViewManager.
     let viewName: String?
+    // App state frozen at span creation; nil (unknown) leaves `isForeground` out of the payload.
+    var isForeground: Bool? = nil
 }

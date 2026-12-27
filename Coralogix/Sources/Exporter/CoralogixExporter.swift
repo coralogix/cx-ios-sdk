@@ -35,6 +35,7 @@ public class CoralogixExporter: SpanExporter {
     private var sessionManager: SessionManager
     private var networkManager: NetworkProtocol
     private var metricsManager: MetricsManager
+    private let appStateManager = AppStateManager()
     /// Set by `CoralogixRum` to its `NetworkManager`; read from the upload thread. Nil means
     /// unknown, treated as online, so a failed upload still counts. A drain that stopped while
     /// offline starts again when the network comes back.
@@ -403,6 +404,9 @@ public class CoralogixExporter: SpanExporter {
         self.sessionManager.countersChanged = { [weak self] in
             self?.recordLiveSession()
         }
+        self.appStateManager.onChange = { [weak self] in
+            self?.recordLiveSession()
+        }
         self.foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
                 self?.resumeErrorOnlyDrains()
@@ -452,7 +456,8 @@ public class CoralogixExporter: SpanExporter {
                                      viewNumber: view.name == nil ? nil : view.number,
                                      appName: options.application,
                                      appVersion: options.version,
-                                     osVersion: Global.osVersionInfo())
+                                     osVersion: Global.osVersionInfo(),
+                                     isForeground: appStateManager.isForeground)
     }
 
     var pendingSpans: [SpanData] = []
@@ -468,6 +473,10 @@ public class CoralogixExporter: SpanExporter {
     
     public func getViewManager() -> ViewManager {
         return self.viewManager
+    }
+    
+    internal func getAppStateManager() -> AppStateManager {
+        return self.appStateManager
     }
     
     public func getSessionManager() -> SessionManager {

@@ -143,7 +143,9 @@ final class HybridTraceparentFlagTests: XCTestCase {
     func testSampling_sampledIn_isSampledForTheLiveSession() throws {
         let rum = try startRUM(sampleRate: 100)
 
-        XCTAssertEqual(rum.networkRequestSampling(), NetworkRequestSampling(isSampled: true, sessionId: try liveSessionId(of: rum)))
+        rum.coralogixExporter?.getAppStateManager().enterBackground()
+        XCTAssertEqual(rum.networkRequestSampling(),
+                       NetworkRequestSampling(isSampled: true, sessionId: try liveSessionId(of: rum), isForeground: false))
     }
 
     func testSampling_sampledOut_nothingExcluded_isNotSampled() throws {
