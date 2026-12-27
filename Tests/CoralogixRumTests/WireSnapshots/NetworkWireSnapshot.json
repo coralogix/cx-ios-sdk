@@ -1192,7 +1192,7 @@
             }
           }
         ],
-        "dropped_attributes_count" : 1,
+        "dropped_attributes_count" : 2,
         "end_time_unix_nano" : "<volatile>",
         "kind" : "SPAN_KIND_INTERNAL",
         "name" : "ios_sdk",

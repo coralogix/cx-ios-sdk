@@ -195,6 +195,26 @@ final class IsForegroundEventTests: XCTestCase {
         try assertHybridEventsCarryTheStateTheyArriveIn(.flutter(version: "1.0.0"))
     }
 
+    /// A wrapper reports a request when it completes, so it echoes the state native gave it at the
+    /// start; the state at completion never stands in for it.
+    func test_hybridRequest_takesTheStateItStartedIn_notTheOneItCompletedIn() throws {
+        let rum = try start(sdkFramework: .flutter(version: "1.0.0"))
+        let state = try XCTUnwrap(rum.coralogixExporter).getAppStateManager()
+
+        let startedInForeground = rum.networkRequestSampling().isForeground
+        state.enterBackground()
+        reportRequest("ended-in-background", startedInForeground: startedInForeground, to: rum)
+        let startedInBackground = rum.networkRequestSampling().isForeground
+        state.enterForeground()
+        reportRequest("ended-in-foreground", startedInForeground: startedInBackground, to: rum)
+        reportRequest("no-echo", startedInForeground: nil, to: rum)
+
+        XCTAssertEqual(try request("ended-in-background")[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertEqual(try request("ended-in-foreground")[Keys.isForeground.rawValue] as? Bool, false)
+        XCTAssertFalse(try request("no-echo").keys.contains(Keys.isForeground.rawValue),
+                       "without the state at the start the flag is unknown, whatever the state at completion")
+    }
+
     /// A native request is stamped when it starts, with the view and the user.
     func test_networkSpan_takesTheStateAtRequestStart() throws {
         let rum = try start()
@@ -249,20 +269,27 @@ final class IsForegroundEventTests: XCTestCase {
         rum.coralogixExporter?.getAppStateManager().enterBackground()
         // The overload the React Native and Flutter bridges call for a JS / Dart error.
         rum.reportError(message: "hybrid-in-background", stackTrace: [], errorType: "Error")
-        rum.setNetworkRequestContext(dictionary: [
-            Keys.url.rawValue: "https://example.com/hybrid-in-background",
-            Keys.host.rawValue: "example.com",
-            Keys.method.rawValue: "GET",
-            Keys.statusCode.rawValue: 200,
-            Keys.schema.rawValue: "https"
-        ])
 
         let error = try XCTUnwrap(waitForEvent { Self.errorMessage(of: $0) == "hybrid-in-background" },
                                   "\(framework): the error must be uploaded")
         XCTAssertEqual(error[Keys.isForeground.rawValue] as? Bool, false, "\(framework)")
-        let network = try XCTUnwrap(waitForEvent { Self.eventType(of: $0) == CoralogixEventType.networkRequest.rawValue },
-                                    "\(framework): the network request must be uploaded")
-        XCTAssertEqual(network[Keys.isForeground.rawValue] as? Bool, false, "\(framework)")
+    }
+
+    /// What a wrapper sends when a request completes, with the state it was given at the start.
+    private func reportRequest(_ path: String, startedInForeground: Bool?, to rum: CoralogixRum) {
+        var dictionary: [String: Any] = [Keys.url.rawValue: "https://example.com/\(path)",
+                                         Keys.host.rawValue: "example.com",
+                                         Keys.method.rawValue: "GET",
+                                         Keys.statusCode.rawValue: 200,
+                                         Keys.schema.rawValue: "https"]
+        dictionary[Keys.isForeground.rawValue] = startedInForeground
+        rum.setNetworkRequestContext(dictionary: dictionary)
+    }
+
+    private func request(_ path: String) throws -> [String: Any] {
+        try XCTUnwrap(waitForEvent {
+            ($0[Keys.networkRequestContext.rawValue] as? [String: Any])?[Keys.url.rawValue] as? String == "https://example.com/\(path)"
+        }, "request \"\(path)\" must be uploaded")
     }
 
     private func start(sdkFramework: SdkFramework = .swift) throws -> CoralogixRum {
@@ -302,9 +329,5 @@ final class IsForegroundEventTests: XCTestCase {
 
     private static func errorMessage(of cxRum: [String: Any]) -> String? {
         (cxRum[Keys.errorContext.rawValue] as? [String: Any])?[Keys.errorMessage.rawValue] as? String
-    }
-
-    private static func eventType(of cxRum: [String: Any]) -> String? {
-        (cxRum[Keys.eventContext.rawValue] as? [String: Any])?[Keys.type.rawValue] as? String
     }
 }

@@ -675,10 +675,11 @@ public class CoralogixRum {
     }
 
     /// Whether a network request starting now would be reported — the `traceparent` sampled flag a
-    /// hybrid wrapper must send when it builds the header itself — and the session that decision is for.
+    /// hybrid wrapper must send when it builds the header itself — with the session that decision is for
+    /// and the app state the request starts in.
     ///
     /// Ask once per request, when it starts. The session can rotate at any time, so a cached answer goes
-    /// stale. Pass both values back as `traceparentSampled` and `traceparentSessionId` in
+    /// stale. Pass the values back as `traceparentSampled`, `traceparentSessionId` and `isForeground` in
     /// `setNetworkRequestContext(dictionary:)`. One call rather than two so the flag and the session can
     /// never straddle a rotation.
     ///
@@ -697,7 +698,9 @@ public class CoralogixRum {
         let isSampled = options.shouldInitInstrumentation(instrumentation: .network)
             && CxCustomSampler.exportsNetworkEvent(sampledIn: live.sampledIn || live.errorOnly,
                                                    excludeFromSampling: options.excludeFromSampling)
-        return NetworkRequestSampling(isSampled: isSampled, sessionId: live.sessionId)
+        return NetworkRequestSampling(isSampled: isSampled,
+                                      sessionId: live.sessionId,
+                                      isForeground: self.coralogixExporter?.getAppStateManager().isForeground)
     }
 
     /// Reports a user interaction event from a hybrid platform (Flutter / React Native).

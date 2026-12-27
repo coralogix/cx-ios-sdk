@@ -347,6 +347,11 @@ extension CoralogixRum {
         let durationMs = Self.coerceToDurationMs(dictionary[Keys.duration.rawValue])
         let span = getSpan(startTime: durationMs.map { Date(timeIntervalSinceNow: -$0 / 1000.0) })
 
+        // The app's state when the request started, echoed like the session: `getSpan` stamped the one at
+        // completion. Without an echo the state at the start is not known, so the flag is left out.
+        span.setAttribute(key: Keys.spanIsForeground.rawValue,
+                          value: Self.coerceToBool(dictionary[Keys.isForeground.rawValue]).map(AttributeValue.bool))
+
         let statusCodeInt = coerceToInt(dictionary[Keys.statusCode.rawValue])
         if let status = statusCodeInt {
             let logSeverity = Self.severity(forHttpStatusCode: status)
