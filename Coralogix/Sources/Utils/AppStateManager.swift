@@ -45,6 +45,7 @@ final class AppStateManager {
     private var _isForeground: Bool?
     private var _onChange: (() -> Void)?
     private var isTracking = true
+    private let lastKnownState: () -> Bool?
     /// Answers for the state until the first transition, when the SDK started before
     /// `UIApplication` existed. Asked each time and not once: the system may start the process ahead
     /// of time, and the user open it only later.
@@ -63,6 +64,7 @@ final class AppStateManager {
 
     /// Off the main thread, with no state known yet, the main-thread read is scheduled.
     init(readers: Readers = Readers()) {
+        lastKnownState = readers.lastKnownState
         if Thread.isMainThread {
             if readers.hasApplication() {
                 fill(readers.liveState())
@@ -74,6 +76,14 @@ final class AppStateManager {
         } else {
             DispatchQueue.main.async { [weak self] in self?.fill(readers.liveState()) }
         }
+    }
+
+    /// Call once the observers can reach this object. An SDK that starts off the main thread
+    /// registers them first, so a transition in between reaches no one. Read under the lock: a
+    /// transition that comes during the read is applied after it.
+    func catchUp() {
+        guard !Thread.isMainThread else { return }
+        update { [lastKnownState] in lastKnownState() ?? $0 }
     }
 
     func enterForeground() {
@@ -149,7 +159,7 @@ final class AppStateManager {
         update { current in current ?? initial }
     }
 
-    private func update(_ next: (Bool?) -> Bool) {
+    private func update(_ next: (Bool?) -> Bool?) {
         lock.lock()
         let previous = _isForeground
         if isTracking { _isForeground = next(previous) }

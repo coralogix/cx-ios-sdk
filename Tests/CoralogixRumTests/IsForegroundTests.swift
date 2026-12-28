@@ -116,6 +116,33 @@ final class AppStateManagerTests: XCTestCase {
 
     /// A semaphore, not an expectation: waiting on an expectation runs the main run loop, which
     /// would let the scheduled initial read run before the test looks.
+    /// The app left the screen after the state was read and before the observers could reach it.
+    func test_catchUp_offTheMainThread_takesATransitionNoObserverSaw() throws {
+        var known = true
+        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { known })
+        known = false
+        XCTAssertEqual(sut.isForeground, true, "precondition: the change was missed")
+
+        offTheMainThread { sut.catchUp() }
+
+        XCTAssertEqual(sut.isForeground, false)
+    }
+
+    func test_catchUp_withNothingNewToRead_keepsTheState() throws {
+        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { nil })
+        sut.enterForeground()
+
+        offTheMainThread { sut.catchUp() }
+
+        XCTAssertEqual(sut.isForeground, true)
+    }
+
+    private func offTheMainThread(_ work: @escaping () -> Void) {
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { work(); done.signal() }
+        done.wait()
+    }
+
     private func makeOffTheMainThread(liveState: @escaping () -> Bool?,
                                       lastKnownState: @escaping () -> Bool?) throws -> AppStateManager {
         var made: AppStateManager?
@@ -421,6 +448,64 @@ final class IsForegroundEventTests: XCTestCase {
                        "control: the app was in the background when the log was exported")
     }
 
+    func test_aSessionThatChangesInTheBackground_keepsTheState() throws {
+        let rum = try start()
+        let sessions = try XCTUnwrap(rum.sessionManager)
+        let changes: [(name: String, change: () -> Void)] = [
+            ("reset", { rum.createNewSession() }),
+            ("max-session", { sessions.sessionMetadata?.sessionCreationDate = Date().timeIntervalSince1970 - 2 * 60 * 60 })
+        ]
+        for (name, change) in changes {
+            let before = try XCTUnwrap(sessions.getSessionMetadata()?.sessionId)
+            leave()
+            change()
+            rum.log(severity: .info, message: "\(name)-in-background")
+            comeBack()
+            rum.log(severity: .info, message: "\(name)-returned")
+
+            let away = try log("\(name)-in-background")
+            let returned = try log("\(name)-returned")
+            XCTAssertEqual(away[Keys.isForeground.rawValue] as? Bool, false, name)
+            XCTAssertEqual(returned[Keys.isForeground.rawValue] as? Bool, true, name)
+            XCTAssertNotEqual(sessionId(of: away), before, name)
+            XCTAssertEqual(sessionId(of: away), sessionId(of: returned), name)
+        }
+    }
+
+    func test_returningAfterTheIdleTime_startsANewSessionInTheForeground() throws {
+        let rum = try start()
+        let sessions = try XCTUnwrap(rum.sessionManager)
+        let before = try XCTUnwrap(sessions.getSessionMetadata()?.sessionId)
+        leave()
+        sessions.lastActivity = Date().addingTimeInterval(-16 * 60)
+
+        comeBack()
+        rum.log(severity: .info, message: "returned")
+
+        let returned = try log("returned")
+        XCTAssertEqual(returned[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertNotEqual(sessionId(of: returned), before)
+    }
+
+    func test_samplingThatChangesInTheBackground_keepsTheState() throws {
+        let rum = try start()
+        let sessions = try XCTUnwrap(rum.sessionManager)
+        leave()
+        sessions.samplingRoller = { false }
+        rum.createNewSession()
+        rum.log(severity: .info, message: "sampled-out")
+        sessions.samplingRoller = { true }
+        rum.createNewSession()
+        rum.log(severity: .info, message: "sampled-in-again")
+        comeBack()
+        rum.log(severity: .info, message: "returned")
+
+        XCTAssertEqual(try log("sampled-in-again")[Keys.isForeground.rawValue] as? Bool, false)
+        XCTAssertEqual(try log("returned")[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertFalse(uploader.cxRumPayloads().contains { Self.logMessage(of: $0) == "sampled-out" },
+                       "control: the session in between was sampled out")
+    }
+
     /// React Native and Flutter report through the same entry points, which stamp the state when the
     /// bridge call arrives.
     func test_reactNativeEvents_carryTheStateTheyArriveIn() throws {
@@ -570,6 +655,19 @@ final class IsForegroundEventTests: XCTestCase {
         try XCTUnwrap(waitForEvent {
             ($0[Keys.networkRequestContext.rawValue] as? [String: Any])?[Keys.url.rawValue] as? String == "https://example.com/\(path)"
         }, "request \"\(path)\" must be uploaded")
+    }
+
+    private func leave() {
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    }
+
+    private func comeBack() {
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    private func sessionId(of cxRum: [String: Any]) -> String? {
+        (cxRum[Keys.sessionContext.rawValue] as? [String: Any])?[Keys.sessionId.rawValue] as? String
     }
 
     private func start(sdkFramework: SdkFramework = .swift) throws -> CoralogixRum {

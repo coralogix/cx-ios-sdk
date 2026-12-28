@@ -329,6 +329,7 @@ public class CoralogixRum {
         )
         exporter.reachability = self.networkManager
         self.coralogixExporter = exporter
+        exporter.getAppStateManager().catchUp()
     }
     
     private func setupCoreModules() {
