@@ -11,8 +11,7 @@ omitted; the focus here is user-facing behavior changes.
 ## [2.28.1] - 2026-12-28
 
 ### Fixed
-- Events, network requests and crashes in the app's own foreground and background handlers, such as `sceneWillEnterForeground` and `sceneDidEnterBackground`, now report the new state in `isForeground` instead of the one the app had just left.
-- SwiftUI apps that initialize the SDK in `App.init()` no longer report `isForeground` as `true` when iOS starts them in the background.
+- `isForeground` is now correct in the app's own foreground and background handlers, such as `sceneWillEnterForeground` and `sceneDidEnterBackground`, and in SwiftUI apps that iOS starts in the background.
 
 ## [2.28.0] - 2026-12-23
 

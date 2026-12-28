@@ -15,7 +15,7 @@ import CoralogixBootstrap
 final class AppStateManagerTests: XCTestCase {
 
     func test_transitions_reportEachState_andNotifyOncePerChange() {
-        let sut = AppStateManager(readInitialState: { true }, hasApplication: { true })
+        let sut = AppStateManager(readers: .init(liveState: { true }, hasApplication: { true }))
         var changes = 0
         sut.onChange = { changes += 1 }
 
@@ -53,12 +53,12 @@ final class AppStateManagerTests: XCTestCase {
 
     /// From React Native the SDK is initialized off the main thread, after the app became active.
     func test_madeOffTheMainThread_takesTheLastKnownStateAtOnce() throws {
-        let sut = try makeOffTheMainThread(readInitialState: { false }, lastKnownState: { true })
+        let sut = try makeOffTheMainThread(liveState: { false }, lastKnownState: { true })
         XCTAssertEqual(sut.isForeground, true, "the init event must not wait for the main thread")
     }
 
     func test_madeOffTheMainThread_withNothingKnown_waitsForTheMainThreadRead() throws {
-        let sut = try makeOffTheMainThread(readInitialState: { true }, lastKnownState: { nil })
+        let sut = try makeOffTheMainThread(liveState: { true }, lastKnownState: { nil })
         XCTAssertNil(sut.isForeground, "applicationState can only be read on the main thread")
 
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
@@ -67,7 +67,7 @@ final class AppStateManagerTests: XCTestCase {
     }
 
     func test_madeOffTheMainThread_aTransitionBeforeTheInitialRead_wins() throws {
-        let sut = try makeOffTheMainThread(readInitialState: { true }, lastKnownState: { nil })
+        let sut = try makeOffTheMainThread(liveState: { true }, lastKnownState: { nil })
         sut.enterBackground()
 
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
@@ -79,8 +79,8 @@ final class AppStateManagerTests: XCTestCase {
     /// have started the process, and the user open it later, before any transition arrives.
     func test_madeBeforeTheApplicationExists_followsWhoeverStartedTheProcess_untilTheFirstTransition() {
         var launchState: Bool? = false
-        let sut = AppStateManager(readInitialState: { true }, hasApplication: { false },
-                                  readLaunchState: { launchState })
+        let sut = AppStateManager(readers: .init(liveState: { true }, hasApplication: { false },
+                                                 launchState: { launchState }))
 
         XCTAssertEqual(sut.isForeground, false, "started by the system")
         launchState = true
@@ -92,14 +92,17 @@ final class AppStateManagerTests: XCTestCase {
         XCTAssertEqual(sut.isForeground, false, "a transition knows better")
     }
 
-    func test_forget_leavesTheStateUnknown_andSaysSo() {
-        let sut = AppStateManager(readInitialState: { true }, hasApplication: { false }, readLaunchState: { true })
+    func test_forget_leavesTheStateUnknownForGood_andSaysSo() {
+        let sut = AppStateManager(readers: .init(hasApplication: { false }, launchState: { true }))
         var reported: [Bool?] = []
         sut.onChange = { [unowned sut] in reported.append(sut.isForeground) }
 
         sut.forget()
+        sut.enterForeground()
+        sut.enterBackground()
 
-        XCTAssertEqual(reported, [nil])
+        XCTAssertNil(sut.isForeground)
+        XCTAssertEqual(reported, [nil], "a late transition is not a change")
     }
 
     func test_sceneStates_areBackground_onlyWhenNoSceneIsOnScreenOrConnecting() {
@@ -113,12 +116,12 @@ final class AppStateManagerTests: XCTestCase {
 
     /// A semaphore, not an expectation: waiting on an expectation runs the main run loop, which
     /// would let the scheduled initial read run before the test looks.
-    private func makeOffTheMainThread(readInitialState: @escaping () -> Bool?,
+    private func makeOffTheMainThread(liveState: @escaping () -> Bool?,
                                       lastKnownState: @escaping () -> Bool?) throws -> AppStateManager {
         var made: AppStateManager?
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
-            made = AppStateManager(readInitialState: readInitialState, lastKnownState: lastKnownState)
+            made = AppStateManager(readers: .init(liveState: liveState, lastKnownState: lastKnownState))
             done.signal()
         }
         done.wait()

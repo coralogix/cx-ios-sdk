@@ -27,12 +27,24 @@ final class AppStateManager {
         case undetermined
     }
 
+    /// Where the state comes from until the first transition tells it.
+    struct Readers {
+        /// The application's own state. Main thread only.
+        var liveState: () -> Bool? = AppStateManager.readLiveState
+        /// The state as any thread can read it, for an SDK initialized off the main thread.
+        var lastKnownState: () -> Bool? = AppStateManager.lastKnownState
+        /// Whether there is a `UIApplication` to read. Main thread only.
+        var hasApplication: () -> Bool = { CRXLaunchRecorder.hasApplication }
+        /// The state as the process's start tells it, from any thread.
+        var launchState: () -> Bool? = AppStateManager.launchState
+    }
+
     private static let sceneManifestKey = "UIApplicationSceneManifest"
 
     private let lock = NSLock()
     private var _isForeground: Bool?
     private var _onChange: (() -> Void)?
-    private let readInitialState: () -> Bool?
+    private var isTracking = true
     /// Answers for the state until the first transition, when the SDK started before
     /// `UIApplication` existed. Asked each time and not once: the system may start the process ahead
     /// of time, and the user open it only later.
@@ -49,30 +61,18 @@ final class AppStateManager {
         return _isForeground ?? readLaunchState?()
     }
 
-    /// - Parameters:
-    ///   - readInitialState: reads the state on the main thread.
-    ///   - lastKnownState: the state as any thread can read it, for an SDK initialized off the
-    ///     main thread; when it is not known either, the main-thread read is scheduled.
-    ///   - hasApplication: whether there is a `UIApplication` to read, asked on the main thread.
-    ///   - readLaunchState: the state as the process's start tells it, readable from any thread.
-    init(readInitialState: @escaping () -> Bool? = AppStateManager.readLiveState,
-         lastKnownState: () -> Bool? = AppStateManager.lastKnownState,
-         hasApplication: () -> Bool = { CRXLaunchRecorder.hasApplication },
-         readLaunchState: @escaping () -> Bool? = AppStateManager.launchState) {
-        self.readInitialState = readInitialState
+    /// Off the main thread, with no state known yet, the main-thread read is scheduled.
+    init(readers: Readers = Readers()) {
         if Thread.isMainThread {
-            if hasApplication() {
-                fill(readInitialState())
+            if readers.hasApplication() {
+                fill(readers.liveState())
             } else {
-                self.readLaunchState = readLaunchState
+                readLaunchState = readers.launchState
             }
-        } else if let known = lastKnownState() {
+        } else if let known = readers.lastKnownState() {
             fill(known)
         } else {
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.fill(self.readInitialState())
-            }
+            DispatchQueue.main.async { [weak self] in self?.fill(readers.liveState()) }
         }
     }
 
@@ -85,9 +85,11 @@ final class AppStateManager {
     }
 
     /// Nothing tracks the state after `shutdown()`, so the last one seen says nothing about a crash
-    /// that comes later.
+    /// that comes later. For good: a transition already on its way when `shutdown()` ran on another
+    /// thread must not bring a state back.
     func forget() {
         lock.lock()
+        isTracking = false
         _isForeground = nil
         readLaunchState = nil
         let onChange = _onChange
@@ -150,7 +152,7 @@ final class AppStateManager {
     private func update(_ next: (Bool?) -> Bool) {
         lock.lock()
         let previous = _isForeground
-        _isForeground = next(previous)
+        if isTracking { _isForeground = next(previous) }
         let changed = _isForeground != previous
         let onChange = _onChange
         lock.unlock()
