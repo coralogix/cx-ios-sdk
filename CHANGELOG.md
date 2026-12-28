@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.29.0] - 2026-12-28
+
+### Added
+- Every event of a session that follows another one, including a crash reported on the next launch, now carries a read-only `prev_session` that identifies the session that ended before it.
+
 ## [2.28.1] - 2026-12-28
 
 ### Fixed

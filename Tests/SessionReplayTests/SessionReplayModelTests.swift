@@ -424,6 +424,20 @@ final class SessionReplayModelTests: XCTestCase {
         }
     }
     
+    /// The session can end while its frame is uploading; the frame is still of that session.
+    func testCompressAndSendData_uploadEndingAfterTheSession_marksTheSessionItWasSentFor() {
+        let network = MockSRNetworkManager()
+        network.holdsCompletions = true
+        sessionReplayModel = SessionReplayModel(networkManager: network)
+        sessionReplayModel.sessionId = "RECORDED"
+
+        _ = sessionReplayModel.compressAndSendData(data: Data("frame".utf8), urlEntry: nil)
+        sessionReplayModel.sessionId = "next"
+        network.heldCompletions.forEach { $0(.success) }
+
+        XCTAssertEqual(mockCoralogix.recordedSessionIds, ["recorded"])
+    }
+
     func testCompressAndSendData_withInvalidData_shouldReturnFailure() {
         // Arrange
         let invalidData = Data("".utf8) // Empty payload to test error handling
@@ -608,6 +622,8 @@ class MockURLManager: URLManager {
 final class MockSRNetworkManager: SRNetworkManager {
     var didSendData = false
     var sentChunks: [Data] = []
+    var holdsCompletions = false
+    private(set) var heldCompletions: [(SessionReplayResultCode) -> Void] = []
     
     override func send(_ data: Data,
                        urlEntry: URLEntry?,
@@ -616,7 +632,11 @@ final class MockSRNetworkManager: SRNetworkManager {
                        completion: @escaping (SessionReplayResultCode) -> Void) {
         didSendData = true
         sentChunks.append(data)
-        completion(.success)
+        if holdsCompletions {
+            heldCompletions.append(completion)
+        } else {
+            completion(.success)
+        }
     }
 }
 

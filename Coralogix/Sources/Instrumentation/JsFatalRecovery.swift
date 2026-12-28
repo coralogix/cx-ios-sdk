@@ -99,7 +99,7 @@ extension CoralogixRum {
     var liveCrashSession: StoredCrashRecord.Session? {
         sessionManager?.lastPublishedCrashStamp.map {
             StoredCrashRecord.Session(id: $0.sessionId, creationDate: $0.creationDate, sampledIn: $0.sampledIn,
-                                      errorOnly: $0.errorOnly)
+                                      errorOnly: $0.errorOnly, prevSession: $0.prevSession)
         }
     }
 

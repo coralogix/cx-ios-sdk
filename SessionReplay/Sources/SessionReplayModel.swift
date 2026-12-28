@@ -856,15 +856,16 @@ public class SessionReplayModel {
         data: Data,
         urlEntry: URLEntry?) -> SessionReplayResultCode {
             if let compressedChunks = data.gzipCompressed(), compressedChunks.count > 0 {
+                let sessionId = self.sessionId.lowercased()
                 for (index, chunk) in compressedChunks.enumerated() {
                     let subIndex = calculateSubIndex(chunkCount: compressedChunks.count, currentIndex: index)
                     self.srNetworkManager?.send(chunk,
                                                 urlEntry: urlEntry,
-                                                sessionId: self.sessionId.lowercased(),
+                                                sessionId: sessionId,
                                                 subIndex: subIndex) { result in
                         if result == .success {
                             if let sdkManager = SdkManager.shared.getCoralogixSdk() {
-                                sdkManager.hasSessionRecording(true)
+                                sdkManager.sessionWasRecorded(sessionId)
                             }
                         }
                     }

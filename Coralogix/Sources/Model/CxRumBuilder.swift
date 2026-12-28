@@ -43,7 +43,6 @@ class CxRumBuilder {
         let accountName = options.userContext?.accountName
         let hasRecording = sessionManager.doesSessionHasRecording()
         var timeStamp = otel.getStartTime() ?? Date().timeIntervalSince1970
-        var prevSessionContext: SessionContext? = nil
         
         // CRITICAL: If SessionContext creation fails (missing session attributes), drop the span
         guard var sessionContext = SessionContext(otel: otel,
@@ -93,22 +92,11 @@ class CxRumBuilder {
         // The promoted event reports the identity the token was armed with — the
         // carrier span's own identity can predate the setUserContext call (attributes
         // stamped at creation, options copied at encode). A nil token context records
-        // a clear. prevSessionContext is left untouched: it describes the prior
-        // session's historical identity.
+        // a clear.
         if let trigger = pendingSnapshotTrigger {
             sessionContext.applyUserContextOverride(trigger.userContext)
         }
 
-        if SessionContext.shouldRestorePreviousSession(from: otel){
-            // Note: prevSessionContext can be nil if session attributes are missing
-            // This is acceptable - we'll use the current session instead
-            prevSessionContext = SessionContext(otel: otel,
-                                                userMetadata: userMetadata,
-                                                accountId: accountId,
-                                                accountName: accountName,
-                                                hasRecording: hasRecording)
-        }
-        
         // Patch, in case of session creation date is bigger that log timeStamp
         if sessionContext.sessionCreationDate > timeStamp {
             timeStamp = sessionContext.sessionCreationDate
@@ -125,7 +113,6 @@ class CxRumBuilder {
                      networkRequestContext: NetworkRequestContext(otel: otel),
                      versionMetadata: versionMetadata,
                      sessionContext: sessionContext,
-                     prevSessionContext: prevSessionContext,
                      eventContext: eventContext,
                      logContext: LogContext(otel: otel),
                      mobileSDK: CoralogixRum.mobileSDK,

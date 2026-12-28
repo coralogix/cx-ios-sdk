@@ -200,6 +200,9 @@ class CrashE2ETestCase: XCTestCase {
     func exceptionType(_ event: [String: Any]) -> String? { error(event)["exception_type"] as? String }
     func threads(_ event: [String: Any]) -> [[[String: Any]]] { error(event)["threads"] as? [[[String: Any]]] ?? [] }
     func session(_ event: [String: Any]) -> String? { (event["session_context"] as? [String: Any])?["session_id"] as? String }
+    func prevSession(_ event: [String: Any]) -> [String: Any]? {
+        (event["session_context"] as? [String: Any])?["prev_session"] as? [String: Any]
+    }
     func view(_ event: [String: Any]) -> String? { (event["view_context"] as? [String: Any])?["view"] as? String }
     func appVersion(_ event: [String: Any]) -> String? { (event["version_metadata"] as? [String: Any])?["app_version"] as? String }
     func errorCount(_ event: [String: Any]) -> Int? { (event["snapshot_context"] as? [String: Any])?["errorCount"] as? Int }

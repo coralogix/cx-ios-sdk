@@ -16,6 +16,10 @@ extension CoralogixRum: CoralogixInterface {
     public func hasSessionRecording(_ hasSessionRecording: Bool) {
         self.sessionManager?.hasRecording = hasSessionRecording
     }
+
+    public func sessionWasRecorded(_ sessionId: String) {
+        self.sessionManager?.markRecorded(sessionId)
+    }
     
     public func isDebug() -> Bool {
         return self.options?.debug ?? false

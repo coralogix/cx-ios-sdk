@@ -455,7 +455,7 @@ public class CoralogixExporter: SpanExporter {
                                      errorCount: sessionManager.getErrorCount(),
                                      viewCount: viewManager.getUniqueViewCount(),
                                      actionCount: sessionManager.getClickCount(),
-                                     hasRecording: sessionManager.doesSessionHasRecording(),
+                                     hasRecording: sessionManager.wasRecorded(sessionId),
                                      viewName: view.name,
                                      viewNumber: view.name == nil ? nil : view.number,
                                      appName: options.application,

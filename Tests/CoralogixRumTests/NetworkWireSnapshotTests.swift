@@ -170,6 +170,13 @@ final class NetworkWireSnapshotTests: XCTestCase {
     /// The host's connection type sampled right before this test's request starts.
     private var hostConnectionTypeAtRequest: String?
 
+    override func setUp() {
+        super.setUp()
+        // The golden events are of a launch's first session. An SDK an earlier test shut down would
+        // be named as their previous one, so a manager made here takes that link instead.
+        _ = SessionManager(snapshotStore: .temporary())
+    }
+
     override func tearDownWithError() throws {
         session?.invalidateAndCancel()
         session = nil

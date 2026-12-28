@@ -92,6 +92,22 @@ struct PendingSnapshotTrigger {
 public class SessionManager {
     internal var sessionMetadata: SessionMetadata?
     private var prevSessionMetadata: SessionMetadata?
+    /// The session every event of the live one names as its previous one. Guarded by `sessionLock`.
+    private var prevSession: PrevSession?
+
+    /// The session live when the SDK was shut down, for the first session of the next init in this
+    /// process, which has a manager of its own. Taken once, so it is never named by a later one.
+    private static var sessionLiveAtShutdown: PrevSession?
+    /// A leaf lock: taken alone or inside `sessionLock`, never the other way round.
+    private static let sessionLiveAtShutdownLock = NSLock()
+
+    private static func exchangeSessionLiveAtShutdown(_ session: PrevSession?) -> PrevSession? {
+        sessionLiveAtShutdownLock.lock()
+        defer { sessionLiveAtShutdownLock.unlock() }
+        let previous = sessionLiveAtShutdown
+        sessionLiveAtShutdown = session
+        return previous
+    }
     /// The last few sessions this process ended, oldest first, each with the stamp its spans last carried.
     /// A hybrid request is reported at completion, so one that started in an ended session is reported in it
     /// from here — even if more than one rotation happened while it was in flight.
@@ -106,7 +122,7 @@ public class SessionManager {
         let creationDate: TimeInterval
         let sampledIn: Bool
         let errorOnly: Bool
-        let prevSession: SessionMetadata?
+        let prevSession: PrevSession?
         /// nil when no view source was wired (`viewProvider`), so the span's own view is left in place.
         let view: (name: String?, number: Int?)?
 
@@ -119,7 +135,7 @@ public class SessionManager {
                 (Keys.spanSessionSampledIn.rawValue, .string(String(sampledIn))),
                 (Keys.spanSessionOnlyWithErrorMode.rawValue, .string(String(errorOnly)))
             ]
-            attributes += SessionManager.prevSessionAttributes(prevSession).map { ($0.key, $0.value.map(AttributeValue.string)) }
+            attributes += PrevSession.spanAttributes(of: prevSession).map { ($0.key, $0.value.map(AttributeValue.string)) }
             if let view {
                 attributes.append((Keys.spanViewName.rawValue, .string(view.name ?? Keys.undefined.rawValue)))
                 attributes.append((Keys.spanViewNumber.rawValue, view.number.map(AttributeValue.int)))
@@ -188,6 +204,7 @@ public class SessionManager {
         let creationDate: TimeInterval
         let sampledIn: Bool
         var errorOnly: Bool = false
+        var prevSession: PrevSession? = nil
     }
 
     /// Told the live session's identity on every rotation and sampling decision, *under*
@@ -264,7 +281,8 @@ public class SessionManager {
         return CrashStamp(sessionId: current.sessionId,
                           creationDate: current.sessionCreationDate,
                           sampledIn: _isSessionSampledIn,
-                          errorOnly: _isSessionErrorOnly)
+                          errorOnly: _isSessionErrorOnly,
+                          prevSession: prevSession)
     }
 
     /// The crash stamp as last published, readable without `sessionLock`. The hang watchdog reads
@@ -311,10 +329,43 @@ public class SessionManager {
                                        value: String(_isSessionErrorOnly))
     }
 
-    public var hasRecording: Bool = false {
-        didSet {
-            if hasRecording != oldValue { notifyCountersChanged() }
+    /// The session a recording was last known for. Kept by id, so a rotation leaves the new session
+    /// unrecorded with nothing to reset. Guarded by `sessionLock`.
+    private var recordedSessionId: String?
+
+    /// Whether the live session has a recording.
+    public var hasRecording: Bool {
+        get { currentSessionId.map(wasRecorded) ?? false }
+        set {
+            sessionLock.lock()
+            let live = sessionMetadata?.sessionId ?? ""
+            let changed = !live.isEmpty && (recordedSessionId == live) != newValue
+            if changed { recordedSessionId = newValue ? live : nil }
+            sessionLock.unlock()
+            if changed { notifyCountersChanged() }
         }
+    }
+
+    /// Whether `sessionId` — the live session or the one before it — has a recording.
+    func wasRecorded(_ sessionId: String) -> Bool {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return recordedSessionId == sessionId || (prevSession?.id == sessionId && prevSession?.hasRecording == true)
+    }
+
+    /// A recording of `sessionId` reached the server. The upload can end after the session did, and
+    /// then it is the previous session that was recorded, not the live one.
+    func markRecorded(_ sessionId: String) {
+        sessionLock.lock()
+        let isLive = sessionMetadata?.sessionId == sessionId
+        let changed = isLive && recordedSessionId != sessionId
+        if changed { recordedSessionId = sessionId }
+        if !isLive, let prev = prevSession, prev.id == sessionId, !prev.hasRecording {
+            prevSession = PrevSession(id: prev.id, creationDate: prev.creationDate, hasRecording: true)
+            notifyCrashStampLocked()
+        }
+        sessionLock.unlock()
+        if changed { notifyCountersChanged() }
     }
 
     /// Fired after any session counter changes, outside `countersLock`.
@@ -500,7 +551,7 @@ public class SessionManager {
 
         sessionLock.lock()
         let current = self.sessionMetadata
-        let prev = self.prevSessionMetadata
+        let prev = self.prevSession
         let sampledIn = self._isSessionSampledIn
         let errorOnly = self._isSessionErrorOnly
         sessionLock.unlock()
@@ -512,17 +563,8 @@ public class SessionManager {
             attrs.append((Keys.spanSessionSampledIn.rawValue, String(sampledIn)))
             attrs.append((Keys.spanSessionOnlyWithErrorMode.rawValue, String(errorOnly)))
         }
-        attrs += Self.prevSessionAttributes(prev).compactMap { attr in attr.value.map { (attr.key, $0) } }
+        attrs += PrevSession.spanAttributes(of: prev).compactMap { attr in attr.value.map { (attr.key, $0) } }
         return attrs
-    }
-
-    /// The `prev_*` breadcrumbs a span records for `prev`, every key present; a nil value is one it has none of.
-    private static func prevSessionAttributes(_ prev: SessionMetadata?) -> [(key: String, value: String?)] {
-        [
-            (Keys.prevPid.rawValue, prev?.oldPid),
-            (Keys.prevSessionId.rawValue, prev?.oldSessionId),
-            (Keys.prevSessionCreationDate.rawValue, prev?.oldSessionTimeInterval.map { String(Int($0)) })
-        ]
     }
 
     internal var lastLaunchSession: LastLaunchSession? {
@@ -579,7 +621,7 @@ public class SessionManager {
                             creationDate: current.sessionCreationDate,
                             sampledIn: self._isSessionSampledIn,
                             errorOnly: self._isSessionErrorOnly,
-                            prevSession: self.prevSessionMetadata,
+                            prevSession: self.prevSession,
                             view: self.viewProvider?())
     }
 
@@ -622,8 +664,18 @@ public class SessionManager {
         return result
     }
     
+    /// The live session as the one after it names it; nil when there is none, or after shutdown.
+    /// PRECONDITION: caller holds `sessionLock`.
+    private func liveAsPrevSessionLocked() -> PrevSession? {
+        guard let live = sessionMetadata, !live.sessionId.isEmpty else { return nil }
+        return PrevSession(id: live.sessionId, creationDate: live.sessionCreationDate, hasRecording: wasRecorded(live.sessionId))
+    }
+
     public func shutdown() {
         sessionLock.lock()
+        if let live = liveAsPrevSessionLocked() {
+            _ = Self.exchangeSessionLiveAtShutdown(live)
+        }
         self.sessionMetadata = SessionMetadata(sessionId: "",
                                                sessionCreationDate: 0,
                                                using: KeychainManager())
@@ -699,6 +751,7 @@ public class SessionManager {
                 self.endedSessions.removeFirst(self.endedSessions.count - Self.endedSessionsKept)
             }
         }
+        self.prevSession = priorExisted ? liveAsPrevSessionLocked() : Self.exchangeSessionLiveAtShutdown(nil)
         self.prevSessionMetadata = self.sessionMetadata
         if let ended = self.prevSessionMetadata?.sessionId, !ended.isEmpty {
             self.endedSessionIdCallback?(ended)

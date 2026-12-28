@@ -51,7 +51,7 @@ public enum Keys: String {
     case hasError
     case prevSessionCreationDate
     case prevSessionId
-    case prevPid
+    case prevSessionHasRecording
     case userAgent = "user_agent"
     case browser
     case browserVersion
@@ -275,6 +275,7 @@ public enum Keys: String {
     case events
     case chunk
     case hasRecording
+    case hasScreenshot
     case snapshotId
     case snapshotCreationTime
     case screenshotId

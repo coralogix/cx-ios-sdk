@@ -22,6 +22,8 @@ struct CrashContextEnvelope: Equatable {
         let sampledIn: Bool?
         /// nil in a report written before the mode was recorded.
         var errorOnly: Bool? = nil
+        /// The session before it; nil when there was none, and in a report written before it was recorded.
+        var prevSession: PrevSession? = nil
     }
 
     struct Cxx: Equatable {
@@ -57,7 +59,8 @@ struct CrashContextEnvelope: Equatable {
         return Session(id: id,
                        creationTimeMillis: (json[Keys.crashContextSessionCreationTime.rawValue] as? NSNumber)?.int64Value,
                        sampledIn: (json[Keys.spanSessionSampledIn.rawValue] as? NSNumber)?.boolValue,
-                       errorOnly: (json[Keys.spanSessionOnlyWithErrorMode.rawValue] as? NSNumber)?.boolValue)
+                       errorOnly: (json[Keys.spanSessionOnlyWithErrorMode.rawValue] as? NSNumber)?.boolValue,
+                       prevSession: (json[Keys.prevSession.rawValue] as? [String: Any]).flatMap(PrevSession.init(crashContext:)))
     }
 
     private static func cxx(_ json: [String: Any]) -> Cxx? {
@@ -71,12 +74,14 @@ struct CrashContextEnvelope: Equatable {
 /// decision: it only hands a small dictionary to `CRXCrashContext`.
 enum CrashContextSession {
     static func write(_ stamp: SessionManager.CrashStamp) {
-        CRXCrashContext.setSection(Keys.crashContextSession.rawValue, value: [
+        var section: [String: Any] = [
             Keys.sessionId.rawValue: stamp.sessionId,
             Keys.crashContextSessionCreationTime.rawValue: Int64(stamp.creationDate.milliseconds),
             Keys.spanSessionSampledIn.rawValue: stamp.sampledIn,
             Keys.spanSessionOnlyWithErrorMode.rawValue: stamp.errorOnly
-        ])
+        ]
+        section[Keys.prevSession.rawValue] = stamp.prevSession?.crashContext
+        CRXCrashContext.setSection(Keys.crashContextSession.rawValue, value: section)
     }
 }
 
