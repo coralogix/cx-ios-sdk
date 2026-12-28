@@ -318,7 +318,7 @@ extension CoralogixRum: StoredCrashSending {
         }
         guard var counters = Self.counters(of: session, in: sessionManager.snapshotStore) else { return nil }
         // The report's own state is the one at the crash; the record's may still be the one before.
-        counters.isForeground = crash.context?.isForeground ?? counters.isForeground
+        if let app = crash.context?.app { counters.isForeground = app.isForeground }
         // A record written before records carried the view, or the empty one of a session adopted
         // just before the crash, has no view. The keychain view is the previous launch's last
         // screen, so it is only the crashed session's when that session is the previous launch's.

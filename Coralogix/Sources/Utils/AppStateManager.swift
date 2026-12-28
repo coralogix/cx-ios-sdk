@@ -33,6 +33,10 @@ final class AppStateManager {
     private var _isForeground: Bool?
     private var _onChange: (() -> Void)?
     private let readInitialState: () -> Bool?
+    /// Answers for the state until the first transition, when the SDK started before
+    /// `UIApplication` existed. Asked each time and not once: the system may start the process ahead
+    /// of time, and the user open it only later.
+    private var readLaunchState: (() -> Bool?)?
 
     /// Runs after every change, outside the lock, on the thread that made it.
     var onChange: (() -> Void)? {
@@ -42,18 +46,26 @@ final class AppStateManager {
 
     var isForeground: Bool? {
         lock.lock(); defer { lock.unlock() }
-        return _isForeground
+        return _isForeground ?? readLaunchState?()
     }
 
     /// - Parameters:
     ///   - readInitialState: reads the state on the main thread.
     ///   - lastKnownState: the state as any thread can read it, for an SDK initialized off the
     ///     main thread; when it is not known either, the main-thread read is scheduled.
+    ///   - hasApplication: whether there is a `UIApplication` to read, asked on the main thread.
+    ///   - readLaunchState: the state as the process's start tells it, readable from any thread.
     init(readInitialState: @escaping () -> Bool? = AppStateManager.readLiveState,
-         lastKnownState: () -> Bool? = AppStateManager.lastKnownState) {
+         lastKnownState: () -> Bool? = AppStateManager.lastKnownState,
+         hasApplication: () -> Bool = { CRXLaunchRecorder.hasApplication },
+         readLaunchState: @escaping () -> Bool? = AppStateManager.launchState) {
         self.readInitialState = readInitialState
         if Thread.isMainThread {
-            fill(readInitialState())
+            if hasApplication() {
+                fill(readInitialState())
+            } else {
+                self.readLaunchState = readLaunchState
+            }
         } else if let known = lastKnownState() {
             fill(known)
         } else {
@@ -70,6 +82,17 @@ final class AppStateManager {
 
     func enterBackground() {
         update { _ in false }
+    }
+
+    /// Nothing tracks the state after `shutdown()`, so the last one seen says nothing about a crash
+    /// that comes later.
+    func forget() {
+        lock.lock()
+        _isForeground = nil
+        readLaunchState = nil
+        let onChange = _onChange
+        lock.unlock()
+        onChange?()
     }
 
     /// In an app with scenes UIKit reports `.background` while the launch is opening, whoever
@@ -94,6 +117,11 @@ final class AppStateManager {
         isForegroundState(UIApplication.shared.applicationState, opening: openingLaunch())
     }
 
+    /// While nothing is on screen yet, whoever started the process is all there is to go by.
+    static func launchState() -> Bool? {
+        isForegroundState(.background, opening: launchedBy())
+    }
+
     static func lastKnownState() -> Bool? {
         CRXLaunchRecorder.lastKnownForeground?.boolValue
     }
@@ -103,6 +131,10 @@ final class AppStateManager {
         guard Bundle.main.object(forInfoDictionaryKey: sceneManifestKey) != nil,
               !CRXLaunchRecorder.hasRecordedFirstActivation,
               !CRXLaunchRecorder.launchWasInterrupted else { return .notOpening }
+        return launchedBy()
+    }
+
+    private static func launchedBy() -> OpeningLaunch {
         guard let role = CRXLaunchRecorder.currentTaskRole?.intValue else { return .undetermined }
         if CRXLaunchRecorder.isSystemStartTaskRole(role) { return .system }
         if CRXLaunchRecorder.isUserStartTaskRole(role) { return .user }

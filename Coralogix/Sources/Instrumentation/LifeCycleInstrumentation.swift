@@ -77,7 +77,7 @@ extension CoralogixRum {
             DispatchQueue.main.async { [weak self] in self?.hookConnectedScenes() }
             return
         }
-        UIApplication.shared.connectedScenes.compactMap(\.delegate).forEach(SceneDelegateHook.install(on:))
+        self.connectedScenes().compactMap(\.delegate).forEach(SceneDelegateHook.install(on:))
     }
 
     @objc private func sceneWillConnect(notification: Notification) {
@@ -87,7 +87,7 @@ extension CoralogixRum {
 
     /// One window of several leaving the screen does not put the app in the background.
     @objc private func sceneDidEnterBackground(notification: Notification) {
-        let states = UIApplication.shared.connectedScenes.map(\.activationState)
+        let states = self.connectedScenes().map(\.activationState)
         guard AppStateManager.isInBackground(sceneStates: states) else { return }
         self.coralogixExporter?.getAppStateManager().enterBackground()
     }

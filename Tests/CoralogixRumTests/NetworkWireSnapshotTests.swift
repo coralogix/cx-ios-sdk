@@ -303,6 +303,8 @@ final class NetworkWireSnapshotTests: XCTestCase {
         )
         hostConnectionTypeAtRequest = Self.hostConnectionTypeNow()
         let rum = CoralogixRum(options: options)
+        // The test process has no app whose state the SDK could read.
+        rum.coralogixExporter?.getAppStateManager().enterForeground()
         self.rum = rum
         XCTAssertTrue(CoralogixRum.isInitialized)
         let uploader = WireCapturingUploader()

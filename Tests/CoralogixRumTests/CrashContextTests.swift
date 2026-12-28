@@ -90,11 +90,11 @@ final class CrashContextTests: XCTestCase {
         XCTAssertEqual(context.cxx, .init(type: "St13runtime_error", what: "boom"))
     }
 
-    func test_theForegroundState_isCarriedByTheNextReport_andAnUnknownOneIsLeftOut() throws {
+    func test_theForegroundState_isCarriedByTheNextReport_unknownIncluded() throws {
         for state in [true, false, nil] {
             CrashContextAppState.write { state }
 
-            XCTAssertEqual(try XCTUnwrap(liveReportContext()).isForeground, state)
+            XCTAssertEqual(try XCTUnwrap(liveReportContext()).app, .init(isForeground: state))
         }
     }
 
