@@ -128,9 +128,20 @@ final class AppStateManagerTests: XCTestCase {
         XCTAssertEqual(sut.isForeground, false)
     }
 
-    func test_catchUp_withNothingNewToRead_keepsTheState() throws {
-        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { nil })
-        sut.enterForeground()
+    /// The scene left, and the application notification has not been posted yet.
+    func test_catchUp_keepsATransitionThatAlreadyArrived() throws {
+        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { true })
+        sut.enterBackground()
+
+        offTheMainThread { sut.catchUp() }
+
+        XCTAssertEqual(sut.isForeground, false)
+    }
+
+    func test_catchUp_withNothingToRead_keepsTheState() throws {
+        var known: Bool? = true
+        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { known })
+        known = nil
 
         offTheMainThread { sut.catchUp() }
 

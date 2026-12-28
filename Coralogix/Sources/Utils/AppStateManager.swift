@@ -45,6 +45,7 @@ final class AppStateManager {
     private var _isForeground: Bool?
     private var _onChange: (() -> Void)?
     private var isTracking = true
+    private var hasSeenTransition = false
     private let lastKnownState: () -> Bool?
     /// Answers for the state until the first transition, when the SDK started before
     /// `UIApplication` existed. Asked each time and not once: the system may start the process ahead
@@ -79,19 +80,19 @@ final class AppStateManager {
     }
 
     /// Call once the observers can reach this object. An SDK that starts off the main thread
-    /// registers them first, so a transition in between reaches no one. Read under the lock: a
-    /// transition that comes during the read is applied after it.
+    /// registers them first, so a transition in between reaches no one. One that did arrive is
+    /// kept: a scene changes before the notification `lastKnownState` follows.
     func catchUp() {
         guard !Thread.isMainThread else { return }
-        update { [lastKnownState] in lastKnownState() ?? $0 }
+        update { current in hasSeenTransition ? current : lastKnownState() ?? current }
     }
 
     func enterForeground() {
-        update { _ in true }
+        transition(toForeground: true)
     }
 
     func enterBackground() {
-        update { _ in false }
+        transition(toForeground: false)
     }
 
     /// Nothing tracks the state after `shutdown()`, so the last one seen says nothing about a crash
@@ -159,6 +160,14 @@ final class AppStateManager {
         update { current in current ?? initial }
     }
 
+    private func transition(toForeground isForeground: Bool) {
+        update { _ in
+            hasSeenTransition = true
+            return isForeground
+        }
+    }
+
+    /// `next` runs under the lock.
     private func update(_ next: (Bool?) -> Bool?) {
         lock.lock()
         let previous = _isForeground
