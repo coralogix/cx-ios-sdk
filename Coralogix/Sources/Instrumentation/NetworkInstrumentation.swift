@@ -239,6 +239,10 @@ extension CoralogixRum {
         if let isForeground = instance.coralogixExporter?.getAppStateManager().isForeground {
             spanBuilder.setAttribute(key: Keys.spanIsForeground.rawValue, value: isForeground)
         }
+
+        if let uiFramework = currentUIFramework {
+            spanBuilder.setAttribute(key: Keys.spanUIFramework.rawValue, value: uiFramework)
+        }
     }
     
     /// Static handler so `URLSessionInstrumentationConfiguration` does not strongly retain a `CoralogixRum` instance across SDK reinitializations (CX-37986).

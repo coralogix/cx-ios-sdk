@@ -47,4 +47,6 @@ struct CxRum {
     let viewName: String?
     // App state frozen at span creation; nil (unknown) leaves `isForeground` out of the payload.
     var isForeground: Bool? = nil
+    // UI framework of the screen, frozen at span creation; nil (unknown) leaves it out of the payload.
+    var uiFramework: String? = nil
 }
