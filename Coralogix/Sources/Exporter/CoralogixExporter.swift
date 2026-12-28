@@ -689,8 +689,7 @@ public class CoralogixExporter: SpanExporter {
         otelSpan[Keys.attributes.rawValue] = OtelSpan.rebuiltAttributes(
             fromCxRumDict: cxRum,
             preservingPageFrom: previousAttributes,
-            sdkVersion: CoralogixRum.mobileSDK.sdkFramework.version,
-            frameworkVersion: CoralogixRum.mobileSDK.sdkFramework.frameworkVersion
+            sdkVersion: CoralogixRum.mobileSDK.sdkFramework.version
         )
         instrumentationData[Keys.otelSpan.rawValue] = otelSpan
         var result = event

@@ -164,13 +164,13 @@ final class InstrumentationDataTests: XCTestCase {
     // The trace copy must name the SDK the way `text.cx_rum` does: `tv_sdk` on tvOS.
     func testBuildRumContextAttributes_sdkVersionKeyFollowsPlatform() {
         let tv = OtelSpan.buildRumContextAttributes(fromCxRumDict: [:], viewManager: nil,
-                                                    sdkVersion: "2.20.1", frameworkVersion: nil, os: "tvos")
+                                                    sdkVersion: "2.20.1", os: "tvos")
         XCTAssertEqual(tv["cx_rum.tv_sdk.sdk_version"] as? String, "2.20.1")
         XCTAssertEqual(tv["cx_rum.platform"] as? String, "tv")
         XCTAssertNil(tv["cx_rum.mobile_sdk.version"])
 
         let ios = OtelSpan.buildRumContextAttributes(fromCxRumDict: [:], viewManager: nil,
-                                                     sdkVersion: "2.20.1", frameworkVersion: nil, os: "ios")
+                                                     sdkVersion: "2.20.1", os: "ios")
         XCTAssertEqual(ios["cx_rum.mobile_sdk.version"] as? String, "2.20.1")
         XCTAssertEqual(ios["cx_rum.platform"] as? String, "mobile")
         XCTAssertNil(ios["cx_rum.tv_sdk.sdk_version"])
@@ -179,14 +179,14 @@ final class InstrumentationDataTests: XCTestCase {
     // A hybrid plugin's framework version reaches the trace copy under the same SDK object
     // `text.cx_rum` carries it in.
     func testBuildRumContextAttributes_frameworkVersionKeyFollowsPlatform() {
-        let ios = OtelSpan.buildRumContextAttributes(fromCxRumDict: [:], viewManager: nil,
-                                                     sdkVersion: "0.4.0", frameworkVersion: "0.73.8", os: "ios")
+        let ios = OtelSpan.buildRumContextAttributes(fromCxRumDict: [Keys.mobileSdk.rawValue: [Keys.frameworkVersion.rawValue: "0.73.8"]],
+                                                     viewManager: nil, sdkVersion: "0.4.0", os: "ios")
         XCTAssertEqual(ios["cx_rum.mobile_sdk.framework_version"] as? String, "0.73.8")
         XCTAssertEqual(ios["cx_rum.mobile_sdk.version"] as? String, "0.4.0")
         XCTAssertNil(ios["cx_rum.tv_sdk.framework_version"])
 
-        let tv = OtelSpan.buildRumContextAttributes(fromCxRumDict: [:], viewManager: nil,
-                                                    sdkVersion: "0.4.0", frameworkVersion: "0.73.8", os: "tvos")
+        let tv = OtelSpan.buildRumContextAttributes(fromCxRumDict: [Keys.tvSdk.rawValue: [Keys.frameworkVersion.rawValue: "0.73.8"]],
+                                                    viewManager: nil, sdkVersion: "0.4.0", os: "tvos")
         XCTAssertEqual(tv["cx_rum.tv_sdk.framework_version"] as? String, "0.73.8")
         XCTAssertNil(tv["cx_rum.mobile_sdk.framework_version"])
     }
@@ -218,13 +218,13 @@ final class InstrumentationDataTests: XCTestCase {
 
     func testBuildRumContextAttributes_userAgentOnEveryPlatform() {
         let tv = OtelSpan.buildRumContextAttributes(fromCxRumDict: [:], viewManager: nil,
-                                                    sdkVersion: "2.20.3", frameworkVersion: nil, os: "tvos")
+                                                    sdkVersion: "2.20.3", os: "tvos")
         XCTAssertEqual(tv["cx_rum.session_context.device"] as? String, Global.getDeviceModel())
         XCTAssertEqual(tv["cx_rum.session_context.user_agent"] as? String,
                        UserAgentManager.shared.getUserAgent())
 
         let ios = OtelSpan.buildRumContextAttributes(fromCxRumDict: [:], viewManager: nil,
-                                                     sdkVersion: "2.20.3", frameworkVersion: nil, os: "ios")
+                                                     sdkVersion: "2.20.3", os: "ios")
         XCTAssertEqual(ios["cx_rum.session_context.user_agent"] as? String,
                        UserAgentManager.shared.getUserAgent())
     }

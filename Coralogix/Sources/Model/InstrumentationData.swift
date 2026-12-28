@@ -146,12 +146,15 @@ struct OtelSpan {
         fromCxRumDict cxRumDict: [String: Any],
         viewManager: ViewManager?,
         sdkVersion: String,
-        frameworkVersion: String?,
         os: String = Global.getOs()
     ) -> [String: Any] {
         var attrs = [String: Any]()
 
-        addSdkVersionAndPlatform(to: &attrs, sdkVersion: sdkVersion, frameworkVersion: frameworkVersion, os: os)
+        // The event's own value, so the two destinations cannot disagree.
+        let sdkKey = CxRumPayloadBuilder.isTv(os: os) ? Keys.tvSdk : Keys.mobileSdk
+        let sdk = cxRumDict[sdkKey.rawValue] as? [String: Any]
+        addSdkVersionAndPlatform(to: &attrs, sdkVersion: sdkVersion,
+                                 frameworkVersion: sdk?[Keys.frameworkVersion.rawValue] as? String, os: os)
 
         if let env = cxRumDict[Keys.environment.rawValue] as? String, !env.isEmpty {
             attrs[AttrKey.environment] = env
@@ -235,12 +238,10 @@ struct OtelSpan {
     /// disagree on the page.
     internal static func rebuiltAttributes(fromCxRumDict cxRumDict: [String: Any],
                                            preservingPageFrom previousAttributes: [String: Any],
-                                           sdkVersion: String,
-                                           frameworkVersion: String?) -> [String: Any] {
+                                           sdkVersion: String) -> [String: Any] {
         var attrs = buildRumContextAttributes(fromCxRumDict: cxRumDict,
                                               viewManager: nil,
-                                              sdkVersion: sdkVersion,
-                                              frameworkVersion: frameworkVersion)
+                                              sdkVersion: sdkVersion)
         if let pageUrl = previousAttributes[AttrKey.pageUrl] {
             attrs[AttrKey.pageUrl] = pageUrl
         }

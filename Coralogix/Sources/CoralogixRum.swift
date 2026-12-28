@@ -356,6 +356,7 @@ public class CoralogixRum {
         // independently of the userActions instrumentation setting.
         UIViewController.swizzleViewDidAppear
         UIViewController.swizzleViewDidDisappear
+        UIFrameworkTracker.shared.sdkDidStart()
         // Touch-event swizzles are installed on demand inside
         // initializeUserActionsInstrumentation() so they are never active
         // when userActions instrumentation is disabled.

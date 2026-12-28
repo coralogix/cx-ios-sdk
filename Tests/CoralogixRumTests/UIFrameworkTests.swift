@@ -66,6 +66,19 @@ final class UIFrameworkTests: XCTestCase {
         XCTAssertEqual(tracker.current, .swiftUI)
     }
 
+    func test_screenAlreadyShowingWhenTheSdkStarts_isRead() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        window.rootViewController = UIHostingController(rootView: Text("a"))
+        self.window = window
+        tracker.readScreenAlreadyShowing(in: window)
+        XCTAssertNil(tracker.current, "not on screen yet: its appearance will set the value")
+
+        window.isHidden = false
+        window.layoutIfNeeded()
+        tracker.readScreenAlreadyShowing(in: window)
+        XCTAssertEqual(tracker.current, .swiftUI)
+    }
+
     // MARK: - Payload
 
     func test_payload_carriesTheStampedValue_inMobileSdk() throws {
@@ -185,7 +198,6 @@ final class UIFrameworkEventTests: XCTestCase {
     }
 
     private func start() throws -> CoralogixRum {
-        UIFrameworkTracker.shared.reset()
         let options = CoralogixExporterOptions(coralogixDomain: .US2, userContext: nil, environment: "TEST",
                                                application: "TestApp-iOS", version: "1.0",
                                                publicKey: "test-token", ignoreUrls: [], ignoreErrors: [],
@@ -193,6 +205,7 @@ final class UIFrameworkEventTests: XCTestCase {
         let rum = CoralogixRum(options: options, sdkFramework: .swift)
         self.rum = rum
         try XCTUnwrap(rum.coralogixExporter).spanUploader = uploader
+        UIFrameworkTracker.shared.reset()
         return rum
     }
 

@@ -215,8 +215,7 @@ public class CxSpan {
             otelSpanDict[Keys.attributes.rawValue] = OtelSpan.buildRumContextAttributes(
                 fromCxRumDict: finalCxRumDict,
                 viewManager: self.viewManager,
-                sdkVersion: self.cxRum.mobileSDK.sdkFramework.version,
-                frameworkVersion: self.cxRum.mobileSDK.sdkFramework.frameworkVersion
+                sdkVersion: self.cxRum.mobileSDK.sdkFramework.version
             )
             instrumentationData[Keys.otelSpan.rawValue] = otelSpanDict
         }

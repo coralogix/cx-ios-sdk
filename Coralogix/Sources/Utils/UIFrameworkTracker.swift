@@ -34,6 +34,26 @@ final class UIFrameworkTracker {
         set(Self.containsHostingController(Self.topController(from: root)) ? .swiftUI : .uiKit)
     }
 
+    /// Reads the screen already showing when the SDK starts, whose appearance came before it could
+    /// be seen. Without one on screen yet, the first appearance sets the value.
+    func sdkDidStart() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.sdkDidStart() }
+            return
+        }
+        let windows = UIApplication.shared.connectedScenes
+            .filter { $0.activationState != .background && $0.activationState != .unattached }
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        readScreenAlreadyShowing(in: windows.first { $0.isKeyWindow })
+    }
+
+    func readScreenAlreadyShowing(in window: UIWindow?) {
+        guard current == nil, let window, !window.isHidden,
+              window.rootViewController?.viewIfLoaded?.window != nil else { return }
+        screenDidAppear(in: window)
+    }
+
     func reset() { set(nil) }
 
     private func set(_ framework: Framework?) {
