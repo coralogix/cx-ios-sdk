@@ -44,11 +44,23 @@ extension CoralogixRum {
     /// triggers. Two observers on the same notification would fire in an unspecified order.
     /// Becoming active also marks the foreground, so a first read that could not tell is corrected
     /// as soon as the app is on screen.
+    ///
+    /// The scene notifications come before the application ones, and `SceneDelegateHook` announces
+    /// the same changes earlier still, so the app's own handlers already run in the new state.
     internal func initializeAppStateObservers() {
+        for name in [Notification.Name.cxSceneWillEnterForeground,
+                     UIScene.willEnterForegroundNotification,
+                     UIApplication.willEnterForegroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(willEnterForeground), name: name, object: nil)
+        }
+        for name in [Notification.Name.cxSceneDidEnterBackground, UIScene.didEnterBackgroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(sceneDidEnterBackground), name: name, object: nil)
+        }
         NotificationCenter.default.addObserver(self,
-                                               selector: #selector(appWillEnterForegroundNotification),
-                                               name: UIApplication.willEnterForegroundNotification,
+                                               selector: #selector(sceneWillConnect),
+                                               name: UIScene.willConnectNotification,
                                                object: nil)
+        self.hookConnectedScenes()
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(appDidBecomeActiveNotification),
                                                name: UIApplication.didBecomeActiveNotification,
@@ -59,7 +71,28 @@ extension CoralogixRum {
                                                object: nil)
     }
 
-    @objc private func appWillEnterForegroundNotification(notification: Notification) {
+    /// The scenes that connected before the SDK started, as when React Native or Flutter starts it.
+    private func hookConnectedScenes() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.hookConnectedScenes() }
+            return
+        }
+        UIApplication.shared.connectedScenes.compactMap(\.delegate).forEach(SceneDelegateHook.install(on:))
+    }
+
+    @objc private func sceneWillConnect(notification: Notification) {
+        guard let delegate = (notification.object as? UIScene)?.delegate else { return }
+        SceneDelegateHook.install(on: delegate)
+    }
+
+    /// One window of several leaving the screen does not put the app in the background.
+    @objc private func sceneDidEnterBackground(notification: Notification) {
+        let states = UIApplication.shared.connectedScenes.map(\.activationState)
+        guard AppStateManager.isInBackground(sceneStates: states) else { return }
+        self.coralogixExporter?.getAppStateManager().enterBackground()
+    }
+
+    @objc private func willEnterForeground(notification: Notification) {
         self.coralogixExporter?.getAppStateManager().enterForeground()
     }
 

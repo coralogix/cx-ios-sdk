@@ -84,6 +84,11 @@ final class AppStateManager {
         }
     }
 
+    /// A scene that is still connecting may be about to show, so it does not count as background.
+    static func isInBackground(sceneStates: [UIScene.ActivationState]) -> Bool {
+        sceneStates.allSatisfy { $0 == .background }
+    }
+
     /// Main thread only.
     static func readLiveState() -> Bool? {
         isForegroundState(UIApplication.shared.applicationState, opening: openingLaunch())

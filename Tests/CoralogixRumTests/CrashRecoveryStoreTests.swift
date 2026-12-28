@@ -96,19 +96,21 @@ private final class Counter {
 
 /// `adopted: false` is the id minted at image load for a session the SDK never adopted: no
 /// creation time, as a crash before init leaves it.
-private func crashContext(sessionId: String?, adopted: Bool = true) -> Data? {
-    sessionId.map {
+private func crashContext(sessionId: String?, adopted: Bool = true, isForeground: Bool? = nil) -> Data? {
+    let app = isForeground.map { #","app":{"isForeground":\#($0)}"# } ?? ""
+    return sessionId.map {
         adopted
-            ? Data(#"{"v":1,"session":{"session_id":"\#($0)","session_creation_time":1700000000000,"is_session_sampled_in":true}}"#.utf8)
+            ? Data(#"{"v":1,"session":{"session_id":"\#($0)","session_creation_time":1700000000000,"is_session_sampled_in":true}\#(app)}"#.utf8)
             : Data(#"{"v":1,"session":{"session_id":"\#($0)"}}"#.utf8)
     }
 }
 
 /// A real report naming `sessionId` in its crash context, the way a crash in that session leaves one.
-private func liveReportData(sessionId: String?, adopted: Bool = true, exception: NSException? = nil) throws -> Data {
+private func liveReportData(sessionId: String?, adopted: Bool = true, isForeground: Bool? = nil,
+                            exception: NSException? = nil) throws -> Data {
     let reporter = try XCTUnwrap(PLCrashReporter(configuration: PLCrashReporterConfig(signalHandlerType: .BSD,
                                                                                      symbolicationStrategy: [])))
-    reporter.customData = crashContext(sessionId: sessionId, adopted: adopted)
+    reporter.customData = crashContext(sessionId: sessionId, adopted: adopted, isForeground: isForeground)
     return try ANRThreads.withLiveReportLock {
         guard let exception else { return try reporter.generateLiveReportAndReturnError() }
         return try reporter.generateLiveReport(with: exception)
@@ -133,8 +135,9 @@ private func reactNativeFatalReportData(sessionId: String, description: String) 
 
 /// Leaves a crash in `store` as the load-time copy does, and returns it as recovery will read it.
 @discardableResult
-private func leaveCrash(in store: CrashDeliveryStore, sessionId: String?, adopted: Bool = true) throws -> MappedCrash {
-    try leaveCrash(in: store, data: try liveReportData(sessionId: sessionId, adopted: adopted))
+private func leaveCrash(in store: CrashDeliveryStore, sessionId: String?, adopted: Bool = true,
+                        isForeground: Bool? = nil) throws -> MappedCrash {
+    try leaveCrash(in: store, data: try liveReportData(sessionId: sessionId, adopted: adopted, isForeground: isForeground))
 }
 
 @discardableResult
@@ -254,6 +257,24 @@ final class CrashRecoveryAcrossLaunchesTests: XCTestCase {
         XCTAssertEqual(value(sent, .versionMetaData, .appVersion) as? String, "1.0")
         XCTAssertTrue(store.copies().isEmpty, "a delivered crash's copy is deleted")
         XCTAssertNil(store.record(for: crash.crashId))
+    }
+
+    /// A crash in the app's own background handler comes before the session's record is written, so
+    /// only the report knows the app had left. A report from an SDK that did not keep the state, or
+    /// one made before it was known, leaves it to the record.
+    func test_aCrash_reportsTheStateItsReportHolds_andTheRecordsWithoutOne() throws {
+        for (inReport, inRecord, expected) in [(false, true, false), (true, false, true), (nil, false, false)] as [(Bool?, Bool, Bool)] {
+            let store = CrashDeliveryStore.temporary()
+            try leaveCrash(in: store, sessionId: "S1", isForeground: inReport)
+            var record = sessionRecord(of: "S1")
+            record.isForeground = inRecord
+
+            let uploader = SwitchableUploader()
+            try launch(store: store, lastSession: record, uploader: uploader)
+
+            XCTAssertEqual(try XCTUnwrap(uploader.crashes.first)[Keys.isForeground.rawValue] as? Bool, expected,
+                           "report \(String(describing: inReport)), record \(inRecord)")
+        }
     }
 
     /// Launch 1 crashes in S1; launch 2 cannot read the crash yet (the device is still locked) and
