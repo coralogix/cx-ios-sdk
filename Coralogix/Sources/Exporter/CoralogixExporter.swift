@@ -405,8 +405,10 @@ public class CoralogixExporter: SpanExporter {
             self?.recordLiveSession()
         }
         self.appStateManager.onChange = { [weak self] in
+            self?.recordAppStateForCrash()
             self?.recordLiveSession()
         }
+        self.recordAppStateForCrash()
         self.foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
                 self?.resumeErrorOnlyDrains()
@@ -431,6 +433,10 @@ public class CoralogixExporter: SpanExporter {
             guard let self, self.sessionManager.currentSessionId == sessionId else { return nil }
             return self.sessionRecord(sessionId)
         }
+    }
+
+    private func recordAppStateForCrash() {
+        CrashContextAppState.write { self.appStateManager.isForeground }
     }
 
     /// The final record of the session a rotation just ended, taken before its counters reset.

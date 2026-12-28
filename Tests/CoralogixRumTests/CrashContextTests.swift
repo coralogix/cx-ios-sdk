@@ -90,6 +90,14 @@ final class CrashContextTests: XCTestCase {
         XCTAssertEqual(context.cxx, .init(type: "St13runtime_error", what: "boom"))
     }
 
+    func test_theForegroundState_isCarriedByTheNextReport_unknownIncluded() throws {
+        for state in [true, false, nil] {
+            CrashContextAppState.write { state }
+
+            XCTAssertEqual(try XCTUnwrap(liveReportContext()).app, .init(isForeground: state))
+        }
+    }
+
     func test_removingASection_keepsTheOthers() throws {
         CRXCrashContext.setSection(Keys.crashContextSession.rawValue, value: session)
         CRXCrashContext.setSection(Keys.crashContextCxx.rawValue, value: [Keys.type.rawValue: "x"])
@@ -128,7 +136,7 @@ final class CrashContextTests: XCTestCase {
     func test_objcAndSwiftKeys_agree() {
         let swiftKeys: Set<String> = [
             Keys.crashContextVersion, .crashContextSession, .sessionId, .crashContextSessionCreationTime,
-            .spanSessionSampledIn, .crashContextCxx, .type, .crashContextCxxWhat
+            .spanSessionSampledIn, .crashContextApp, .isForeground, .crashContextCxx, .type, .crashContextCxxWhat
         ].reduce(into: []) { $0.insert($1.rawValue) }
         XCTAssertEqual(CRXCrashContext.allKeys, swiftKeys)
     }

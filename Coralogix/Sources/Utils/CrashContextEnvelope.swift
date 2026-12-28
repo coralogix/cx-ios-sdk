@@ -29,8 +29,15 @@ struct CrashContextEnvelope: Equatable {
         let what: String?
     }
 
+    struct App: Equatable {
+        /// nil when the state was not known.
+        let isForeground: Bool?
+    }
+
     let session: Session?
     let cxx: Cxx?
+    /// nil in a report written before the state was recorded.
+    let app: App?
 
     init?(data: Data?) {
         guard let data,
@@ -40,6 +47,9 @@ struct CrashContextEnvelope: Equatable {
         }
         session = (json[Keys.crashContextSession.rawValue] as? [String: Any]).flatMap(Self.session)
         cxx = (json[Keys.crashContextCxx.rawValue] as? [String: Any]).flatMap(Self.cxx)
+        app = (json[Keys.crashContextApp.rawValue] as? [String: Any]).map {
+            App(isForeground: ($0[Keys.isForeground.rawValue] as? NSNumber)?.boolValue)
+        }
     }
 
     private static func session(_ json: [String: Any]) -> Session? {
@@ -67,5 +77,21 @@ enum CrashContextSession {
             Keys.spanSessionSampledIn.rawValue: stamp.sampledIn,
             Keys.spanSessionOnlyWithErrorMode.rawValue: stamp.errorOnly
         ])
+    }
+}
+
+/// Writes the foreground state into the crash context as soon as it changes. The session's record
+/// holds it too, but reaches the disk only later, and a crash in the app's own foreground or
+/// background handler can end the process first.
+enum CrashContextAppState {
+    private static let lock = NSLock()
+
+    /// Reads the state under the lock, so the last write always carries the latest one. An unknown
+    /// state is written as well, or the session's record would answer with the last known one.
+    static func write(_ isForeground: () -> Bool?) {
+        lock.lock()
+        defer { lock.unlock() }
+        CRXCrashContext.setSection(Keys.crashContextApp.rawValue,
+                                   value: isForeground().map { [Keys.isForeground.rawValue: $0] } ?? [:])
     }
 }

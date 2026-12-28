@@ -20,6 +20,8 @@ public class CoralogixRum {
     internal lazy var crashDeliveryStore = CrashDeliveryStore()
     /// Background time for work that has to finish after the app leaves the foreground.
     internal lazy var backgroundTasks: BackgroundTaskRunning = ApplicationBackgroundTaskRunner()
+    /// The app's scenes, main thread only. A variable because a unit test has no real ones.
+    internal var connectedScenes: () -> Set<UIScene> = { UIApplication.shared.connectedScenes }
     /// Keeps the marker of a hang the watchdog reports, for the next launch to find if this one ends during it.
     internal lazy var fatalHangWatch = FatalHangWatch(store: self.crashDeliveryStore) { [weak self] in
         self?.liveCrashSession
@@ -120,14 +122,7 @@ public class CoralogixRum {
     }
     
     private func removeNotification() {
-        NotificationCenter.default.removeObserver(self, name: .cxRumNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: .cxRumNotificationUserActions, object: nil)
-        NotificationCenter.default.removeObserver(self, name: UIApplication.didFinishLaunchingNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: UIApplication.willEnterForegroundNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: UIApplication.didEnterBackgroundNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: UIApplication.willTerminateNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        NotificationCenter.default.removeObserver(self)
     }
     
     private func startup(options: CoralogixExporterOptions, initialSampledIn: Bool) {
@@ -334,6 +329,7 @@ public class CoralogixRum {
         )
         exporter.reachability = self.networkManager
         self.coralogixExporter = exporter
+        exporter.getAppStateManager().catchUp()
     }
     
     private func setupCoreModules() {
@@ -604,8 +600,9 @@ public class CoralogixRum {
         self.initSpanLock.unlock()
         self.crashDeliveryScheduler.stop()
         stopTracerProvider()
-        self.coralogixExporter?.shutdown(explicitTimeout: nil)
         self.removeNotification()
+        self.coralogixExporter?.getAppStateManager().forget()
+        self.coralogixExporter?.shutdown(explicitTimeout: nil)
         self.metricsManager.removeObservers()
         self.timeMeasurementTracker?.teardown()
         self.timeMeasurementTracker = nil

@@ -17,6 +17,8 @@ FOUNDATION_EXPORT NSString *const CRXCrashContextKeySession;            // "sess
 FOUNDATION_EXPORT NSString *const CRXCrashContextKeySessionId;          // "session_id"
 FOUNDATION_EXPORT NSString *const CRXCrashContextKeySessionCreationTime; // "session_creation_time", epoch ms
 FOUNDATION_EXPORT NSString *const CRXCrashContextKeySessionSampledIn;   // "is_session_sampled_in"
+FOUNDATION_EXPORT NSString *const CRXCrashContextKeyApp;                // "app"
+FOUNDATION_EXPORT NSString *const CRXCrashContextKeyAppIsForeground;    // "isForeground"
 FOUNDATION_EXPORT NSString *const CRXCrashContextKeyCxx;                // "cxx"
 FOUNDATION_EXPORT NSString *const CRXCrashContextKeyCxxType;            // "type"
 FOUNDATION_EXPORT NSString *const CRXCrashContextKeyCxxWhat;            // "what"
@@ -33,7 +35,8 @@ FOUNDATION_EXPORT const NSInteger CRXCrashContextVersion;
 /// enabled (App Center, say) is never written to: its data is not ours to replace.
 ///
 /// A write frees and reallocates the buffer the crash-time writer reads, with nothing PLCR offers
-/// to synchronise the two. Callers keep writes rare: session changes, never per event.
+/// to synchronise the two. Callers keep writes rare: session and foreground changes, never per
+/// event.
 @interface CRXCrashContext : NSObject
 
 /// The reporter this SDK enabled, or `nil` when it enabled none. Set from `+load` on success and
