@@ -108,6 +108,14 @@ public class SessionManager {
         sessionLiveAtShutdown = session
         return previous
     }
+
+    private static func markSessionLiveAtShutdownRecorded(_ sessionId: String) {
+        sessionLiveAtShutdownLock.lock()
+        defer { sessionLiveAtShutdownLock.unlock() }
+        guard let session = sessionLiveAtShutdown, session.id == sessionId else { return }
+        sessionLiveAtShutdown = session.recorded
+    }
+
     /// The last few sessions this process ended, oldest first, each with the stamp its spans last carried.
     /// A hybrid request is reported at completion, so one that started in an ended session is reported in it
     /// from here — even if more than one rotation happened while it was in flight.
@@ -358,16 +366,18 @@ public class SessionManager {
     }
 
     /// A recording of `sessionId` reached the server. The upload can end after the session did, and
-    /// then it is the previous session that was recorded, not the live one.
+    /// then it is the previous session that was recorded, not the live one — or, after a shutdown,
+    /// the one kept for the next init.
     func markRecorded(_ sessionId: String) {
         sessionLock.lock()
         let isLive = sessionMetadata?.sessionId == sessionId
         let changed = isLive && recordedSessionId != sessionId
         if changed { recordedSessionId = sessionId }
         if !isLive, let prev = prevSession, prev.id == sessionId, !prev.hasRecording {
-            prevSession = PrevSession(id: prev.id, creationDate: prev.creationDate, hasRecording: true)
+            prevSession = prev.recorded
             notifyCrashStampLocked()
         }
+        if !isLive { Self.markSessionLiveAtShutdownRecorded(sessionId) }
         sessionLock.unlock()
         if changed { notifyCountersChanged() }
     }

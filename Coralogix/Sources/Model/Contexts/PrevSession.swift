@@ -14,6 +14,11 @@ struct PrevSession: Codable, Equatable {
     let creationDate: TimeInterval
     let hasRecording: Bool
 
+    /// This session, once a recording of it reached the server.
+    var recorded: PrevSession {
+        PrevSession(id: id, creationDate: creationDate, hasRecording: true)
+    }
+
     func getDictionary() -> [String: Any] {
         [
             Keys.sessionId.rawValue: id,

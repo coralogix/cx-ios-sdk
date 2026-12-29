@@ -73,8 +73,7 @@ final class PrevSessionTests: XCTestCase {
 
     func test_theHourLimit_carriesTheExpiredSession() throws {
         let (sdk, manager) = try start()
-        manager.sessionMetadata?.sessionCreationDate = Date().addingTimeInterval(-3601).timeIntervalSince1970
-        let expired = try identity(of: manager)
+        let expired = try expireLiveSession(of: manager)
 
         XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), expired)
     }
@@ -159,10 +158,7 @@ final class PrevSessionTests: XCTestCase {
     @discardableResult
     private func passAnHourAway(_ manager: SessionManager) throws -> Identity {
         manager.lastActivity = Date().addingTimeInterval(-(2 * 60 * 60))
-        var live = try XCTUnwrap(manager.sessionMetadata)
-        live.sessionCreationDate = Date().addingTimeInterval(-3601).timeIntervalSince1970
-        manager.sessionMetadata = live
-        let ended = try identity(of: manager)
+        let ended = try expireLiveSession(of: manager)
         XCTAssertNotEqual(manager.getSessionMetadata()?.sessionId, ended.id)
         return ended
     }
@@ -189,6 +185,19 @@ final class PrevSessionTests: XCTestCase {
         let (again, _) = try start()
 
         XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), ended)
+    }
+
+    func test_onlyTheFirstInitAfterAShutdown_carriesIt() throws {
+        let (sdk, manager) = try start()
+        let ended = try identity(of: manager)
+        sdk.shutdown()
+
+        let next = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
+        let later = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
+
+        XCTAssertEqual(next.lastPublishedCrashStamp?.prevSession?.id, ended.id)
+        XCTAssertNotNil(later.lastPublishedCrashStamp)
+        XCTAssertNil(later.lastPublishedCrashStamp?.prevSession, "it was already named by the first one")
     }
 
     // MARK: - Recording flags
@@ -232,6 +241,18 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertEqual(session[Wire.hasRecording] as? Bool, false, "nothing of the live session was recorded")
         XCTAssertEqual(manager.lastPublishedCrashStamp?.prevSession?.hasRecording, true,
                        "a crash now must carry it too")
+    }
+
+    func test_anUploadThatEndsBetweenShutdownAndInit_marksTheSessionItRecorded() throws {
+        let (sdk, manager) = try start()
+        let ended = try identity(of: manager)
+        sdk.shutdown()
+
+        sdk.sessionWasRecorded(ended.id)
+
+        let session = try sessionContext(in: start().0)
+        XCTAssertEqual(try prevIdentity(in: session), ended)
+        XCTAssertEqual(try prevSession(in: session)[Wire.hasRecording] as? Bool, true)
     }
 
     func test_anUploadOfTheLiveSession_marksIt() throws {
@@ -416,8 +437,8 @@ final class PrevSessionTests: XCTestCase {
 
     // MARK: - One place only
 
-    func test_itIsSentInsideSessionContextOnly() throws {
-        let (sdk, _) = try start()
+    func test_itIsSentInsideSessionContextOnly_evenWhenBeforeSendAddsOne() throws {
+        let (sdk, _) = try start(beforeSend: { $0.merging([Wire.prevSession: "forged"]) { _, new in new } })
         sdk.createNewSession()
 
         let cxRum = try cxRum(of: spanData(in: sdk), in: sdk)
@@ -440,9 +461,21 @@ final class PrevSessionTests: XCTestCase {
     }
 
     private func identity(of manager: SessionManager) throws -> Identity {
-        let live = try XCTUnwrap(manager.sessionMetadata)
+        identity(of: try XCTUnwrap(manager.sessionMetadata))
+    }
+
+    private func identity(of session: SessionMetadata) -> Identity {
         // The span carries whole seconds, as `session_creation_date` does.
-        return Identity(id: live.sessionId, creationMillis: Int(live.sessionCreationDate) * 1000)
+        Identity(id: session.sessionId, creationMillis: Int(session.sessionCreationDate) * 1000)
+    }
+
+    /// Makes the live session older than an hour. Its identity is taken before the change is
+    /// visible: from then on, any reader starts the next session.
+    private func expireLiveSession(of manager: SessionManager) throws -> Identity {
+        var live = try XCTUnwrap(manager.sessionMetadata)
+        live.sessionCreationDate = Date().addingTimeInterval(-3601).timeIntervalSince1970
+        manager.sessionMetadata = live
+        return identity(of: live)
     }
 
     private func data(of span: any Span) throws -> SpanData {
