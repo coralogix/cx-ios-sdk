@@ -143,6 +143,9 @@ public class SessionManager {
     internal let snapshotStore: SessionSnapshotStore
 
     internal var lastActivity = Date()
+    /// When the user was last active. Unlike `lastActivity`, a session that starts without the user, as from
+    /// an event in the background, does not move it. Guarded by `sessionLock`.
+    internal var userLastSeen = Date()
     private let idleInterval: TimeInterval = 15 * 60  // 15 minutes in seconds
     private var errorCount: Int = 0
     private var clickCount: Int = 0
@@ -944,10 +947,14 @@ public class SessionManager {
         // the race window.
         sessionLock.lock()
         var pending: RotationPendingCallbacks? = nil
-        if isIdle {
+        // A user who was away for the timeout returns in a session of their own, also when one that is
+        // not idle yet started meanwhile.
+        let now = Date()
+        if isIdle || now.timeIntervalSince(userLastSeen) > idleInterval {
             Log.d("[SDK] transitioning from idle to active state")
             pending = performRotationLocked()
         }
+        userLastSeen = now
         lastActivity = Date()
         publishBusSessionLocked()
         armIdleCheckLocked()
