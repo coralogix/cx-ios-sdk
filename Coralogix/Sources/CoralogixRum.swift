@@ -151,6 +151,7 @@ public class CoralogixRum {
         sessionManager.attachCrashStampObserverIfNeeded(CrashContextSession.write)
         // Before the decision is seeded, so the first session's mode is derived with it.
         sessionManager.setErrorOnlyPolicy { options.sessionMode(sampledIn: $0) == .errorOnly }
+        sessionManager.setSampledOutSessionsSend(!options.excludeFromSampling.isEmpty)
         sessionManager.setSessionSampledIn(initialSampledIn)
         // The first record of this launch: written at adoption, whatever the sampling decision,
         // so a crash in a sampled-out session that still reports errors finds its session.

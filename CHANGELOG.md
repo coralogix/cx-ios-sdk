@@ -11,7 +11,7 @@ omitted; the focus here is user-facing behavior changes.
 ## [2.29.0] - 2026-12-28
 
 ### Added
-- Every event of a session that follows another one, including a crash reported on the next launch, now carries a read-only `prev_session` that identifies the session that ended before it.
+- Every event of a session that follows another one, including a crash reported on the next launch, now carries a read-only `prev_session` that identifies the last session before it that sent data.
 
 ### Fixed
 - A session replay upload that finishes after its session ended no longer marks the next session as recorded.

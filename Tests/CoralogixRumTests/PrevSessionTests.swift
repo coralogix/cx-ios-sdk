@@ -35,6 +35,8 @@ final class PrevSessionTests: XCTestCase {
     override func setUp() {
         super.setUp()
         savedCrashSession = CRXCrashContext.sections[Keys.crashContextSession.rawValue] as? [String: Any]
+        // Takes the session an earlier test's shutdown left for the next init.
+        _ = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
     }
 
     override func tearDown() {
@@ -253,6 +255,81 @@ final class PrevSessionTests: XCTestCase {
         let session = try sessionContext(in: start().0)
         XCTAssertEqual(try prevIdentity(in: session), ended)
         XCTAssertEqual(try prevSession(in: session)[Wire.hasRecording] as? Bool, true)
+    }
+
+    // MARK: - A session that sent nothing
+
+    func test_aSampledOutSession_isPassedOver() throws {
+        let (sdk, manager) = try start()
+        let sent = try identity(of: manager)
+        sdk.createNewSession()
+        manager.setSessionSampledIn(false)
+
+        sdk.createNewSession()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), sent)
+    }
+
+    func test_afterASampledOutFirstSession_thereIsNone() throws {
+        let (sdk, manager) = try start()
+        manager.setSessionSampledIn(false)
+
+        sdk.createNewSession()
+
+        let session = try sessionContext(in: sdk)
+        XCTAssertEqual(session[Wire.sessionId] as? String, try identity(of: manager).id)
+        XCTAssertNil(session[Wire.prevSession])
+    }
+
+    /// With any type excluded from sampling, the session's own init is sent too.
+    func test_aSampledOutSessionThatStillReports_isNamed() throws {
+        let (sdk, manager) = try start(makeSamplingOptions(sampleRate: 100, exclude: [.errors]))
+        sdk.createNewSession()
+        manager.setSessionSampledIn(false)
+        let reporting = try identity(of: manager)
+
+        sdk.createNewSession()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), reporting)
+    }
+
+    func test_shutdownInASampledOutSession_handsOverTheLastSentOne() throws {
+        let (sdk, manager) = try start()
+        let sent = try identity(of: manager)
+        sdk.createNewSession()
+        manager.setSessionSampledIn(false)
+        sdk.shutdown()
+
+        let (again, _) = try start()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), sent)
+    }
+
+    func test_aSessionHeldForAnError_isNamedOnlyOnceItHadOne() throws {
+        let (sdk, manager) = try startHeldForErrors()
+        sdk.createNewSession()
+        XCTAssertNil(try sessionContext(in: sdk)[Wire.prevSession], "the first one sent nothing")
+        let withError = try identity(of: manager)
+        export(try errorSpan(in: sdk), from: sdk)
+
+        sdk.createNewSession()
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), withError)
+
+        sdk.createNewSession()
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), withError, "the one between had no error")
+    }
+
+    /// The error can still wait in the batch when the session changes.
+    func test_anErrorExportedAfterItsSessionEnded_makesThatSessionTheNamedOne() throws {
+        let (sdk, manager) = try startHeldForErrors()
+        let ended = try identity(of: manager)
+        let error = try errorSpan(in: sdk)
+        sdk.createNewSession()
+
+        export(error, from: sdk)
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), ended)
+        XCTAssertEqual(manager.lastPublishedCrashStamp?.prevSession?.id, ended.id, "a crash of this session names it too")
     }
 
     /// Session replay outlives a shutdown, so a new init has to tell it which session it records now.
@@ -480,15 +557,33 @@ final class PrevSessionTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func start(beforeSend: (([String: Any]) -> [String: Any]?)? = nil) throws -> (CoralogixRum, SessionManager) {
+    private func start(_ options: CoralogixExporterOptions = makeSamplingOptions(sampleRate: 100, exclude: []),
+                       beforeSend: (([String: Any]) -> [String: Any]?)? = nil) throws -> (CoralogixRum, SessionManager) {
         let manager = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
-        var options = makeSamplingOptions(sampleRate: 100, exclude: [])
+        var options = options
         options.beforeSend = beforeSend
         let sdk = CoralogixRum(options: options, sessionManager: manager)
         try XCTUnwrap(sdk.coralogixExporter).spanUploader = SamplingMockSpanUploader()
         sdk.crashDeliveryStore = .temporary()
         rum = sdk
         return (sdk, manager)
+    }
+
+    private func startHeldForErrors() throws -> (CoralogixRum, SessionManager) {
+        ErrorOnlyBuffer.testDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("PrevSession-\(UUID().uuidString)")
+        addTeardownBlock {
+            ErrorOnlyBuffer.testDirectory.map { try? FileManager.default.removeItem(at: $0) }
+            ErrorOnlyBuffer.testDirectory = nil
+        }
+        return try start(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
+    }
+
+    private func errorSpan(in sdk: CoralogixRum) throws -> SpanData {
+        try data(of: sdk.makeSpan(event: .error, source: .console, severity: .error))
+    }
+
+    private func export(_ span: SpanData, from sdk: CoralogixRum) {
+        _ = sdk.coralogixExporter?.export(spans: [span], explicitTimeout: nil)
     }
 
     private func identity(of manager: SessionManager) throws -> Identity {
