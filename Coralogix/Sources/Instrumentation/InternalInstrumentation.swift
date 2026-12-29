@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 extension CoralogixRum {
     /// Startup's `init`, stamped with whichever session is live once the tracer exists. A rotation
@@ -66,16 +65,6 @@ extension CoralogixRum {
         self.initSpanLock.unlock()
 
         guard send else { return }
-        span.end()
-    }
-
-    /// Emits the session-replay init log (CX-44984). The snapshot rides on the span as a JSON
-    /// string and is decoded back into `internal_context` in `CxRumBuilder.buildInternalContext`.
-    internal func createSessionReplayInitSpan(snapshot: [String: Any]) {
-        var span = makeSpan(event: .internalKey, source: nil, severity: .info)
-        span.setAttribute(key: Keys.internalEventType.rawValue, value: Keys.sessionReplayInit.rawValue)
-        span.setAttribute(key: Keys.internalEventData.rawValue,
-                          value: Helper.convertDictionaryToJsonString(dict: snapshot))
         span.end()
     }
 }

@@ -4,7 +4,6 @@
  */
 
 import Foundation
-import CoralogixInternal
 // 
 import os.log
 
@@ -18,12 +17,8 @@ class URLSessionLogger {
                 let netstats = try NetworkStatusClass()
                 return NetworkStatusInjector(netstat: netstats)
             } catch {
-                if #available(iOS 14, macOS 11, tvOS 14, *) {
-                    os_log(.error, "failed to initialize network connection status: %@", error.localizedDescription)
-                    NSLog("failed to initialize network connection status: %@", error.localizedDescription)
-                } else {
-                    NSLog("failed to initialize network connection status: %@", error.localizedDescription)
-                }
+                os_log(.error, "failed to initialize network connection status: %@", error.localizedDescription)
+                NSLog("failed to initialize network connection status: %@", error.localizedDescription)
 
                 return nil
             }

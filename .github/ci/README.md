@@ -6,10 +6,8 @@ dispatch.
 
 ```
 ci.yml ─┬─ ci-component-unit.yml   SPM unit tests
-        ├─ ci-ui-tests.yml         XCUITest, tiers: component + smoke + soak
+        ├─ ci-ui-tests.yml         XCUITest, tiers: component + smoke
         │                          (a `quarantine` tier exists and never runs)
-        ├─ ci-podspec-lint.yml     the three podspecs, in parallel (reported,
-        │                          does not gate ci-passed)
         ├─ ci-tvos-build.yml       tvOS: library build (device + simulator) and
         │                          DemoAppTvOS smoke against the schema-validator
         ├─ ci-privacy-manifest.yml each module's PrivacyInfo.xcprivacy declares
@@ -27,8 +25,7 @@ and the `plan` job fails the build for it.
 ## The rules live in one place
 
 **`.claude/rules/TESTING_AND_CI.md`** — where a test belongs, how to add one,
-how shards are packed, what the leak harness actually verifies, which
-optimisations were measured and rejected, and the traps in this setup.
+how shards are packed, which optimisations were measured and rejected, and the traps in this setup.
 
 That file is the source of truth so the guidance cannot drift between two
 copies. Read it before adding a test or changing a workflow.
@@ -43,4 +40,4 @@ Three things are worth knowing without opening that file:
   run the wrong thing — `xcodebuild` reports "executed 0 tests" as success, so
   these guards are what stop a test quietly never running.
 - **Toolchains are pinned per workflow**, not shared: tests on macOS 15 /
-  Xcode 16.4, podspec lint too.
+  Xcode 16.4.

@@ -8,7 +8,6 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-@available(iOS 13, tvOS 13, *)
 public struct CXViewModifier: SwiftUI.ViewModifier {
     let name: String
     
@@ -35,7 +34,6 @@ public struct CxMaskView: UIViewRepresentable {
     public func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
-@available(iOS 13, tvOS 13, *)
 public extension SwiftUI.View {
     func trackCXView(name: String) -> some View {
         return modifier(CXViewModifier(name: name))
