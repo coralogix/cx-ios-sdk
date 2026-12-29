@@ -27,6 +27,7 @@ public enum Keys: String {
     case crashContextVersion = "v"
     case crashContextSession = "session"
     case crashContextSessionCreationTime = "session_creation_time"
+    case crashContextApp = "app"
     case crashContextCxx = "cxx"
     case crashContextCxxWhat = "what"
     // Span attributes a recovered crash carries: the app and OS it crashed under, which the

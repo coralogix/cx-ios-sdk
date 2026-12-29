@@ -100,19 +100,22 @@ private final class Counter {
 
 /// `adopted: false` is the id minted at image load for a session the SDK never adopted: no
 /// creation time, as a crash before init leaves it.
-private func crashContext(sessionId: String?, adopted: Bool = true) -> Data? {
-    sessionId.map {
+/// `app` is the crash context's section of that name, as JSON; nil for a report without one.
+private func crashContext(sessionId: String?, adopted: Bool = true, app: String? = nil) -> Data? {
+    let app = app.map { #","app":\#($0)"# } ?? ""
+    return sessionId.map {
         adopted
-            ? Data(#"{"v":1,"session":{"session_id":"\#($0)","session_creation_time":1700000000000,"is_session_sampled_in":true}}"#.utf8)
+            ? Data(#"{"v":1,"session":{"session_id":"\#($0)","session_creation_time":1700000000000,"is_session_sampled_in":true}\#(app)}"#.utf8)
             : Data(#"{"v":1,"session":{"session_id":"\#($0)"}}"#.utf8)
     }
 }
 
 /// A real report naming `sessionId` in its crash context, the way a crash in that session leaves one.
-private func liveReportData(sessionId: String?, adopted: Bool = true, exception: NSException? = nil) throws -> Data {
+private func liveReportData(sessionId: String?, adopted: Bool = true, app: String? = nil,
+                            exception: NSException? = nil) throws -> Data {
     let reporter = try XCTUnwrap(PLCrashReporter(configuration: PLCrashReporterConfig(signalHandlerType: .BSD,
                                                                                      symbolicationStrategy: [])))
-    reporter.customData = crashContext(sessionId: sessionId, adopted: adopted)
+    reporter.customData = crashContext(sessionId: sessionId, adopted: adopted, app: app)
     return try ANRThreads.withLiveReportLock {
         guard let exception else { return try reporter.generateLiveReportAndReturnError() }
         return try reporter.generateLiveReport(with: exception)
@@ -144,8 +147,9 @@ private func relabelled(_ liveReport: Data, signal: String) throws -> Data {
 
 /// Leaves a crash in `store` as the load-time copy does, and returns it as recovery will read it.
 @discardableResult
-private func leaveCrash(in store: CrashDeliveryStore, sessionId: String?, adopted: Bool = true) throws -> MappedCrash {
-    try leaveCrash(in: store, data: try liveReportData(sessionId: sessionId, adopted: adopted))
+private func leaveCrash(in store: CrashDeliveryStore, sessionId: String?, adopted: Bool = true,
+                        app: String? = nil) throws -> MappedCrash {
+    try leaveCrash(in: store, data: try liveReportData(sessionId: sessionId, adopted: adopted, app: app))
 }
 
 @discardableResult
@@ -266,6 +270,30 @@ final class CrashRecoveryAcrossLaunchesTests: XCTestCase {
         XCTAssertEqual(value(sent, .versionMetaData, .appVersion) as? String, "1.0")
         XCTAssertTrue(store.copies().isEmpty, "a delivered crash's copy is deleted")
         XCTAssertNil(store.record(for: crash.crashId))
+    }
+
+    /// A crash in the app's own background handler comes before the session's record is written, so
+    /// only the report knows the app had left. After `shutdown()` the report says the state is
+    /// unknown. A report from an SDK that did not keep the state leaves it to the record.
+    func test_aCrash_reportsTheStateItsReportHolds_andTheRecordsWithoutOne() throws {
+        let cases: [(inReport: String?, inRecord: Bool, expected: Bool?)] = [
+            (#"{"isForeground":false}"#, true, false),
+            (#"{"isForeground":true}"#, false, true),
+            ("{}", true, nil),
+            (nil, false, false)
+        ]
+        for (inReport, inRecord, expected) in cases {
+            let store = CrashDeliveryStore.temporary()
+            try leaveCrash(in: store, sessionId: "S1", app: inReport)
+            var record = sessionRecord(of: "S1")
+            record.isForeground = inRecord
+
+            let uploader = SwitchableUploader()
+            try launch(store: store, lastSession: record, uploader: uploader)
+
+            XCTAssertEqual(try XCTUnwrap(uploader.crashes.first)[Keys.isForeground.rawValue] as? Bool, expected,
+                           "report \(String(describing: inReport)), record \(inRecord)")
+        }
     }
 
     /// Launch 1 crashes in S1; launch 2 cannot read the crash yet (the device is still locked) and
@@ -915,6 +943,7 @@ extension CrashRecoveryAcrossLaunchesTests {
         let uploader = SwitchableUploader()
         let sdk = try launch(store: store, uploader: uploader, framework: .reactNative(version: "0.19.1"),
                              process: thisProcess)
+        sdk.coralogixExporter?.getAppStateManager().enterForeground()
 
         sdk.reportError(message: jsMessage, stackTrace: [], errorType: "TypeError", isCrash: true, source: "crash")
         let delivered = expectation(for: NSPredicate { _, _ in (try? self.keptFatal(in: store))?.liveDelivered == true },
@@ -928,9 +957,28 @@ extension CrashRecoveryAcrossLaunchesTests {
         XCTAssertEqual(value(sent, .errorContext, .errorType) as? String, "TypeError")
         XCTAssertEqual(value(sent, .eventContext, .source) as? String, EventSource.crash.rawValue)
         let fatal = try keptFatal(in: store)
+        XCTAssertEqual(fatal.isForeground, true)
         XCTAssertEqual(fatal.process, thisProcess)
         XCTAssertEqual(fatal.fields.message, jsMessage)
         XCTAssertEqual(fatal.session.id, sdk.liveCrashSession?.id)
+    }
+
+    /// The process can outlive the fatal and leave the screen; one kept by an earlier SDK has no
+    /// state of its own.
+    func test_aFatalSentByTheNextLaunch_reportsTheStateItHappenedIn_andTheRecordsWithoutOne() throws {
+        for (kept, expected) in [(true, true), (nil, false)] as [(Bool?, Bool)] {
+            let store = CrashDeliveryStore.temporary()
+            var fatal = try heldFatal()
+            fatal.isForeground = kept
+            self.store(fatal, in: store)
+            var record = sessionRecord(of: "S1")
+            record.isForeground = false
+
+            let uploader = SwitchableUploader()
+            try launch(store: store, lastSession: record, uploader: uploader)
+
+            XCTAssertEqual(try XCTUnwrap(uploader.crashes.first)[Keys.isForeground.rawValue] as? Bool, expected)
+        }
     }
 
     /// The usual case: delivered live, so the next launch only drops the native report it left.

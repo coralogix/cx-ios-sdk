@@ -4,6 +4,9 @@
 //
 
 import XCTest
+#if canImport(CoralogixBootstrap)
+import CoralogixBootstrap
+#endif
 @testable import Coralogix
 
 // MARK: - AppStateManager
@@ -11,7 +14,7 @@ import XCTest
 final class AppStateManagerTests: XCTestCase {
 
     func test_transitions_reportEachState_andNotifyOncePerChange() {
-        let sut = AppStateManager(readInitialState: { true })
+        let sut = AppStateManager(readers: .init(liveState: { true }, hasApplication: { true }))
         var changes = 0
         sut.onChange = { changes += 1 }
 
@@ -49,12 +52,12 @@ final class AppStateManagerTests: XCTestCase {
 
     /// From React Native the SDK is initialized off the main thread, after the app became active.
     func test_madeOffTheMainThread_takesTheLastKnownStateAtOnce() throws {
-        let sut = try makeOffTheMainThread(readInitialState: { false }, lastKnownState: { true })
+        let sut = try makeOffTheMainThread(liveState: { false }, lastKnownState: { true })
         XCTAssertEqual(sut.isForeground, true, "the init event must not wait for the main thread")
     }
 
     func test_madeOffTheMainThread_withNothingKnown_waitsForTheMainThreadRead() throws {
-        let sut = try makeOffTheMainThread(readInitialState: { true }, lastKnownState: { nil })
+        let sut = try makeOffTheMainThread(liveState: { true }, lastKnownState: { nil })
         XCTAssertNil(sut.isForeground, "applicationState can only be read on the main thread")
 
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
@@ -63,7 +66,7 @@ final class AppStateManagerTests: XCTestCase {
     }
 
     func test_madeOffTheMainThread_aTransitionBeforeTheInitialRead_wins() throws {
-        let sut = try makeOffTheMainThread(readInitialState: { true }, lastKnownState: { nil })
+        let sut = try makeOffTheMainThread(liveState: { true }, lastKnownState: { nil })
         sut.enterBackground()
 
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
@@ -71,14 +74,91 @@ final class AppStateManagerTests: XCTestCase {
         XCTAssertEqual(sut.isForeground, false, "the initial read only fills an unknown state")
     }
 
+    /// A SwiftUI app starts the SDK in `App.init()`, before `UIApplication` exists. The system may
+    /// have started the process, and the user open it later, before any transition arrives.
+    func test_madeBeforeTheApplicationExists_followsWhoeverStartedTheProcess_untilTheFirstTransition() {
+        var launchState: Bool? = false
+        let sut = AppStateManager(readers: .init(liveState: { true }, hasApplication: { false },
+                                                 launchState: { launchState }))
+
+        XCTAssertEqual(sut.isForeground, false, "started by the system")
+        launchState = true
+        XCTAssertEqual(sut.isForeground, true, "the user opened it since")
+        launchState = nil
+        XCTAssertNil(sut.isForeground, "nothing tells")
+        sut.enterBackground()
+        launchState = true
+        XCTAssertEqual(sut.isForeground, false, "a transition knows better")
+    }
+
+    func test_forget_leavesTheStateUnknownForGood_andSaysSo() {
+        let sut = AppStateManager(readers: .init(hasApplication: { false }, launchState: { true }))
+        var reported: [Bool?] = []
+        sut.onChange = { [unowned sut] in reported.append(sut.isForeground) }
+
+        sut.forget()
+        sut.enterForeground()
+        sut.enterBackground()
+
+        XCTAssertNil(sut.isForeground)
+        XCTAssertEqual(reported, [nil], "a late transition is not a change")
+    }
+
+    func test_sceneStates_areBackground_onlyWhenNoSceneIsOnScreenOrConnecting() {
+        XCTAssertTrue(AppStateManager.isInBackground(sceneStates: [.background]))
+        XCTAssertTrue(AppStateManager.isInBackground(sceneStates: [.background, .background]))
+        for onScreen in [UIScene.ActivationState.foregroundActive, .foregroundInactive, .unattached] {
+            XCTAssertFalse(AppStateManager.isInBackground(sceneStates: [.background, onScreen]),
+                           "one window of several left, another is \(onScreen.rawValue)")
+        }
+    }
+
     /// A semaphore, not an expectation: waiting on an expectation runs the main run loop, which
     /// would let the scheduled initial read run before the test looks.
-    private func makeOffTheMainThread(readInitialState: @escaping () -> Bool?,
+    /// The app left the screen after the state was read and before the observers could reach it.
+    func test_catchUp_offTheMainThread_takesATransitionNoObserverSaw() throws {
+        var known = true
+        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { known })
+        known = false
+        XCTAssertEqual(sut.isForeground, true, "precondition: the change was missed")
+
+        offTheMainThread { sut.catchUp() }
+
+        XCTAssertEqual(sut.isForeground, false)
+    }
+
+    /// The scene left, and the application notification has not been posted yet.
+    func test_catchUp_keepsATransitionThatAlreadyArrived() throws {
+        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { true })
+        sut.enterBackground()
+
+        offTheMainThread { sut.catchUp() }
+
+        XCTAssertEqual(sut.isForeground, false)
+    }
+
+    func test_catchUp_withNothingToRead_keepsTheState() throws {
+        var known: Bool? = true
+        let sut = try makeOffTheMainThread(liveState: { nil }, lastKnownState: { known })
+        known = nil
+
+        offTheMainThread { sut.catchUp() }
+
+        XCTAssertEqual(sut.isForeground, true)
+    }
+
+    private func offTheMainThread(_ work: @escaping () -> Void) {
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { work(); done.signal() }
+        done.wait()
+    }
+
+    private func makeOffTheMainThread(liveState: @escaping () -> Bool?,
                                       lastKnownState: @escaping () -> Bool?) throws -> AppStateManager {
         var made: AppStateManager?
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
-            made = AppStateManager(readInitialState: readInitialState, lastKnownState: lastKnownState)
+            made = AppStateManager(readers: .init(liveState: liveState, lastKnownState: lastKnownState))
             done.signal()
         }
         done.wait()
@@ -142,6 +222,129 @@ final class IsForegroundPayloadTests: XCTestCase {
     }
 }
 
+// MARK: - The app's own scene delegate
+
+/// Records what each handler of the app saw when it ran.
+private class RecordingSceneDelegate: NSObject {
+    var onHandler: ((String) -> Void)?
+
+    @objc func sceneWillEnterForeground(_ scene: AnyObject?) { onHandler?("return") }
+    @objc func sceneDidEnterBackground(_ scene: AnyObject?) { onHandler?("leave") }
+}
+
+private final class InheritingSceneDelegate: RecordingSceneDelegate {}
+
+private final class SceneDelegateWithoutHandlers: NSObject {}
+
+/// A scene the test drives. UIKit alone can build a real one, so this one never went through an
+/// initializer and must not be deallocated: `make` keeps every scene it hands out.
+private final class StubScene: UIScene {
+    private static var kept: [Unmanaged<StubScene>] = []
+    private var stubDelegate: UISceneDelegate?
+    private var stubState: UIScene.ActivationState = .unattached
+
+    override var delegate: UISceneDelegate? {
+        get { stubDelegate }
+        set { stubDelegate = newValue }
+    }
+    override var activationState: UIScene.ActivationState { stubState }
+
+    static func make(delegate: UISceneDelegate? = nil, state: UIScene.ActivationState) throws -> StubScene {
+        let scene = try XCTUnwrap(class_createInstance(StubScene.self, 0) as? StubScene)
+        kept.append(.passRetained(scene))
+        scene.stubDelegate = delegate
+        scene.stubState = state
+        return scene
+    }
+}
+
+/// The app's scene delegate: it only logs, as a customer's handler would.
+private final class LoggingSceneDelegate: NSObject, UISceneDelegate {
+    var onHandler: ((String) -> Void)?
+
+    func sceneWillEnterForeground(_ scene: UIScene) { onHandler?("return") }
+    func sceneDidEnterBackground(_ scene: UIScene) { onHandler?("leave") }
+}
+
+final class SceneDelegateHookTests: XCTestCase {
+    private var originals: [(method: Method, implementation: IMP)] = []
+    private var observers: [NSObjectProtocol] = []
+    private var calls: [String] = []
+    private let returning = #selector(UISceneDelegate.sceneWillEnterForeground(_:))
+    private let leaving = #selector(UISceneDelegate.sceneDidEnterBackground(_:))
+
+    override func setUpWithError() throws {
+        for selector in [returning, leaving] {
+            let method = try XCTUnwrap(class_getInstanceMethod(RecordingSceneDelegate.self, selector))
+            originals.append((method, method_getImplementation(method)))
+        }
+        for (name, call) in [(Notification.Name.cxSceneWillEnterForeground, "announce return"),
+                             (Notification.Name.cxSceneDidEnterBackground, "announce leave")] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                self?.calls.append(call)
+            })
+        }
+    }
+
+    override func tearDown() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        originals.forEach { method_setImplementation($0.method, $0.implementation) }
+        SceneDelegateHook.forgetHookedMethodsForTesting()
+    }
+
+    func test_eachChange_isAnnouncedOnce_beforeTheAppsHandler() {
+        let delegate = makeDelegate(RecordingSceneDelegate())
+        SceneDelegateHook.install(on: delegate)
+        SceneDelegateHook.install(on: delegate)
+
+        send(returning, to: delegate)
+        send(leaving, to: delegate)
+
+        XCTAssertEqual(calls, ["announce return", "return", "announce leave", "leave"])
+    }
+
+    func test_handlersInheritedFromASuperclass_areHookedOnce() {
+        let base = makeDelegate(RecordingSceneDelegate())
+        let inheriting = makeDelegate(InheritingSceneDelegate())
+        SceneDelegateHook.install(on: inheriting)
+        SceneDelegateHook.install(on: base)
+
+        send(returning, to: inheriting)
+        send(returning, to: base)
+
+        XCTAssertEqual(calls, ["announce return", "return", "announce return", "return"])
+    }
+
+    /// An Objective-C app may call its own handler without a scene.
+    func test_aHandlerCalledWithoutAScene_stillRuns() {
+        let delegate = makeDelegate(RecordingSceneDelegate())
+        SceneDelegateHook.install(on: delegate)
+
+        delegate.perform(returning, with: nil)
+
+        XCTAssertEqual(calls, ["announce return", "return"])
+    }
+
+    func test_aDelegateWithoutHandlers_getsNone() {
+        let delegate = SceneDelegateWithoutHandlers()
+
+        SceneDelegateHook.install(on: delegate)
+
+        XCTAssertFalse(delegate.responds(to: returning), "UIKit must not start calling a handler the app does not have")
+        XCTAssertFalse(delegate.responds(to: leaving))
+    }
+
+    private func makeDelegate<Delegate: RecordingSceneDelegate>(_ delegate: Delegate) -> Delegate {
+        delegate.onHandler = { [weak self] in self?.calls.append($0) }
+        return delegate
+    }
+
+    /// Through the runtime, as UIKit calls it.
+    private func send(_ selector: Selector, to delegate: NSObject) {
+        delegate.perform(selector, with: NSObject())
+    }
+}
+
 // MARK: - End to end
 
 final class IsForegroundEventTests: XCTestCase {
@@ -172,6 +375,77 @@ final class IsForegroundEventTests: XCTestCase {
         XCTAssertEqual(try log("after-return")[Keys.isForeground.rawValue] as? Bool, true)
     }
 
+    /// The app's own handlers run between the scene change and the application notification.
+    func test_eventsInTheAppsOwnHandlers_carryTheStateTheAppIsMovingTo() throws {
+        let changes: [(leave: Notification.Name, enter: Notification.Name)] = [
+            (.cxSceneDidEnterBackground, .cxSceneWillEnterForeground),
+            (UIScene.didEnterBackgroundNotification, UIScene.willEnterForegroundNotification)
+        ]
+        let rum = try start()
+        for (index, change) in changes.enumerated() {
+            NotificationCenter.default.post(name: change.leave, object: nil)
+            rum.log(severity: .info, message: "leaving-\(index)")
+            NotificationCenter.default.post(name: change.enter, object: nil)
+            rum.log(severity: .info, message: "returning-\(index)")
+        }
+
+        for index in changes.indices {
+            XCTAssertEqual(try log("leaving-\(index)")[Keys.isForeground.rawValue] as? Bool, false, "\(changes[index].leave)")
+            XCTAssertEqual(try log("returning-\(index)")[Keys.isForeground.rawValue] as? Bool, true, "\(changes[index].enter)")
+        }
+    }
+
+    func test_aSceneThatConnects_reportsTheNewStateInItsOwnHandlers() throws {
+        let rum = try start()
+        let (scene, delegate) = try makeScene(of: rum)
+
+        NotificationCenter.default.post(name: UIScene.willConnectNotification, object: scene)
+
+        try assertHandlersReportTheNewState(delegate, scene)
+    }
+
+    /// React Native and Flutter start the SDK when the scene is already there.
+    func test_aSceneThatConnectedBeforeTheSdk_reportsTheNewStateInItsOwnHandlers() throws {
+        let rum = try start()
+        let (scene, delegate) = try makeScene(of: rum)
+        NotificationCenter.default.removeObserver(rum)
+        rum.connectedScenes = { [scene] }
+
+        rum.initializeAppStateObservers()
+
+        try assertHandlersReportTheNewState(delegate, scene)
+    }
+
+    func test_oneWindowOfSeveralLeaving_keepsTheAppInForeground() throws {
+        let rum = try start()
+        let state = try XCTUnwrap(rum.coralogixExporter).getAppStateManager()
+        let left = try StubScene.make(state: .background)
+        let onScreen = try StubScene.make(state: .foregroundActive)
+
+        rum.connectedScenes = { [left, onScreen] }
+        NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: left)
+        XCTAssertEqual(state.isForeground, true)
+
+        rum.connectedScenes = { [left] }
+        NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: left)
+        XCTAssertEqual(state.isForeground, false, "the last window left")
+    }
+
+    /// The crash reporter outlives the SDK, so a later crash must not carry the last state seen.
+    func test_afterShutdown_theStateIsUnknown_andSceneChangesNoLongerReachTheSdk() throws {
+        let rum = try start()
+        let state = try XCTUnwrap(rum.coralogixExporter).getAppStateManager()
+        XCTAssertEqual(try crashContextApp()[Keys.isForeground.rawValue] as? Bool, true)
+        rum.shutdown()
+
+        for name in [Notification.Name.cxSceneDidEnterBackground, UIScene.didEnterBackgroundNotification] {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
+
+        XCTAssertNil(state.isForeground)
+        XCTAssertTrue(try crashContextApp().isEmpty)
+    }
+
     /// The background notification flushes the batch, so this log is exported after the state turned
     /// to background: it must still report the state it was made in.
     func test_eventMadeInForeground_exportedAfterTheAppWentToBackground_staysForeground() throws {
@@ -182,6 +456,64 @@ final class IsForegroundEventTests: XCTestCase {
         XCTAssertEqual(try log("made-in-foreground")[Keys.isForeground.rawValue] as? Bool, true)
         XCTAssertEqual(rum.coralogixExporter?.getAppStateManager().isForeground, false,
                        "control: the app was in the background when the log was exported")
+    }
+
+    func test_aSessionThatChangesInTheBackground_keepsTheState() throws {
+        let rum = try start()
+        let sessions = try XCTUnwrap(rum.sessionManager)
+        let changes: [(name: String, change: () -> Void)] = [
+            ("reset", { rum.createNewSession() }),
+            ("max-session", { sessions.sessionMetadata?.sessionCreationDate = Date().timeIntervalSince1970 - 2 * 60 * 60 })
+        ]
+        for (name, change) in changes {
+            let before = try XCTUnwrap(sessions.getSessionMetadata()?.sessionId)
+            leave()
+            change()
+            rum.log(severity: .info, message: "\(name)-in-background")
+            comeBack()
+            rum.log(severity: .info, message: "\(name)-returned")
+
+            let away = try log("\(name)-in-background")
+            let returned = try log("\(name)-returned")
+            XCTAssertEqual(away[Keys.isForeground.rawValue] as? Bool, false, name)
+            XCTAssertEqual(returned[Keys.isForeground.rawValue] as? Bool, true, name)
+            XCTAssertNotEqual(sessionId(of: away), before, name)
+            XCTAssertEqual(sessionId(of: away), sessionId(of: returned), name)
+        }
+    }
+
+    func test_returningAfterTheIdleTime_startsANewSessionInTheForeground() throws {
+        let rum = try start()
+        let sessions = try XCTUnwrap(rum.sessionManager)
+        let before = try XCTUnwrap(sessions.getSessionMetadata()?.sessionId)
+        leave()
+        sessions.lastActivity = Date().addingTimeInterval(-16 * 60)
+
+        comeBack()
+        rum.log(severity: .info, message: "returned")
+
+        let returned = try log("returned")
+        XCTAssertEqual(returned[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertNotEqual(sessionId(of: returned), before)
+    }
+
+    func test_samplingThatChangesInTheBackground_keepsTheState() throws {
+        let rum = try start()
+        let sessions = try XCTUnwrap(rum.sessionManager)
+        leave()
+        sessions.samplingRoller = { false }
+        rum.createNewSession()
+        rum.log(severity: .info, message: "sampled-out")
+        sessions.samplingRoller = { true }
+        rum.createNewSession()
+        rum.log(severity: .info, message: "sampled-in-again")
+        comeBack()
+        rum.log(severity: .info, message: "returned")
+
+        XCTAssertEqual(try log("sampled-in-again")[Keys.isForeground.rawValue] as? Bool, false)
+        XCTAssertEqual(try log("returned")[Keys.isForeground.rawValue] as? Bool, true)
+        XCTAssertFalse(uploader.cxRumPayloads().contains { Self.logMessage(of: $0) == "sampled-out" },
+                       "control: the session in between was sampled out")
     }
 
     /// React Native and Flutter report through the same entry points, which stamp the state when the
@@ -261,7 +593,51 @@ final class IsForegroundEventTests: XCTestCase {
                        "a crash right now must find the state in its session's record")
     }
 
+    /// Read without waiting for any write: a crash in the app's own handler comes right after.
+    func test_aChangeOfState_isInTheCrashContextAtOnce() throws {
+        let rum = try start()
+        let state = try XCTUnwrap(rum.coralogixExporter).getAppStateManager()
+        func stateInCrashContext() throws -> Bool? { try crashContextApp()[Keys.isForeground.rawValue] as? Bool }
+
+        XCTAssertEqual(try stateInCrashContext(), true)
+        state.enterBackground()
+        XCTAssertEqual(try stateInCrashContext(), false)
+        state.enterForeground()
+        XCTAssertEqual(try stateInCrashContext(), true)
+    }
+
     // MARK: Helpers
+
+    /// What a crash right now would say about the app.
+    private func crashContextApp() throws -> [String: Any] {
+        try XCTUnwrap(CRXCrashContext.sections[Keys.crashContextApp.rawValue] as? [String: Any])
+    }
+
+    /// A scene whose delegate logs through the SDK. The class's handlers go back to the originals
+    /// when the test ends, as the hook changes them for the whole process.
+    private func makeScene(of rum: CoralogixRum) throws -> (scene: StubScene, delegate: LoggingSceneDelegate) {
+        let originals = try [#selector(UISceneDelegate.sceneWillEnterForeground(_:)),
+                             #selector(UISceneDelegate.sceneDidEnterBackground(_:))].map { selector in
+            let method = try XCTUnwrap(class_getInstanceMethod(LoggingSceneDelegate.self, selector))
+            return (method: method, implementation: method_getImplementation(method))
+        }
+        addTeardownBlock {
+            originals.forEach { method_setImplementation($0.method, $0.implementation) }
+            SceneDelegateHook.forgetHookedMethodsForTesting()
+        }
+        let delegate = LoggingSceneDelegate()
+        delegate.onHandler = { [weak rum] in rum?.log(severity: .info, message: $0) }
+        return (try StubScene.make(delegate: delegate, state: .background), delegate)
+    }
+
+    /// Calls the handlers alone, as UIKit does before it posts any notification.
+    private func assertHandlersReportTheNewState(_ delegate: LoggingSceneDelegate, _ scene: StubScene) throws {
+        delegate.perform(#selector(UISceneDelegate.sceneDidEnterBackground(_:)), with: scene)
+        delegate.perform(#selector(UISceneDelegate.sceneWillEnterForeground(_:)), with: scene)
+
+        XCTAssertEqual(try log("leave")[Keys.isForeground.rawValue] as? Bool, false)
+        XCTAssertEqual(try log("return")[Keys.isForeground.rawValue] as? Bool, true)
+    }
 
     private func assertHybridEventsCarryTheStateTheyArriveIn(_ framework: SdkFramework) throws {
         let rum = try start(sdkFramework: framework)
@@ -289,6 +665,19 @@ final class IsForegroundEventTests: XCTestCase {
         try XCTUnwrap(waitForEvent {
             ($0[Keys.networkRequestContext.rawValue] as? [String: Any])?[Keys.url.rawValue] as? String == "https://example.com/\(path)"
         }, "request \"\(path)\" must be uploaded")
+    }
+
+    private func leave() {
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    }
+
+    private func comeBack() {
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    private func sessionId(of cxRum: [String: Any]) -> String? {
+        (cxRum[Keys.sessionContext.rawValue] as? [String: Any])?[Keys.sessionId.rawValue] as? String
     }
 
     private func start(sdkFramework: SdkFramework = .swift) throws -> CoralogixRum {

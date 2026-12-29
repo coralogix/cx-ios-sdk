@@ -20,6 +20,8 @@ NSString *const CRXCrashContextKeySession = @"session";
 NSString *const CRXCrashContextKeySessionId = @"session_id";
 NSString *const CRXCrashContextKeySessionCreationTime = @"session_creation_time";
 NSString *const CRXCrashContextKeySessionSampledIn = @"is_session_sampled_in";
+NSString *const CRXCrashContextKeyApp = @"app";
+NSString *const CRXCrashContextKeyAppIsForeground = @"isForeground";
 NSString *const CRXCrashContextKeyCxx = @"cxx";
 NSString *const CRXCrashContextKeyCxxType = @"type";
 NSString *const CRXCrashContextKeyCxxWhat = @"what";
@@ -223,6 +225,8 @@ BOOL crx_writeCxxSection(const char *type, const char *what) {
                                  CRXCrashContextKeySessionId,
                                  CRXCrashContextKeySessionCreationTime,
                                  CRXCrashContextKeySessionSampledIn,
+                                 CRXCrashContextKeyApp,
+                                 CRXCrashContextKeyAppIsForeground,
                                  CRXCrashContextKeyCxx,
                                  CRXCrashContextKeyCxxType,
                                  CRXCrashContextKeyCxxWhat]];

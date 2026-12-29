@@ -31,6 +31,11 @@ omitted; the focus here is user-facing behavior changes.
 ### Fixed
 - When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
 
+## [2.28.1] - 2026-12-28
+
+### Fixed
+- `isForeground` is now correct in the app's own foreground and background handlers, such as `sceneWillEnterForeground` and `sceneDidEnterBackground`, and in SwiftUI apps that iOS starts in the background.
+
 ## [2.28.0] - 2026-12-23
 
 ### Added

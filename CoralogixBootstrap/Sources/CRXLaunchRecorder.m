@@ -159,6 +159,10 @@ static bool crx_recordTaskRole(void) {
     return state < 0 ? nil : @(state == 1);
 }
 
++ (BOOL)hasApplication {
+    return [UIApplication sharedApplication] != nil;
+}
+
 + (BOOL)claimColdStartReport {
     return !atomic_flag_test_and_set(&_crx_coldStartClaimed);
 }

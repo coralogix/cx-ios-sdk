@@ -42,6 +42,9 @@ struct HeldJsFatal: Codable, Equatable {
     let crashTime: Date
     let session: StoredCrashRecord.Session
     let fields: ErrorFields
+    /// The app's state at the fatal, which the process may outlive: its session's record holds the
+    /// last one. nil when unknown, or kept by an SDK that did not store it.
+    var isForeground: Bool? = nil
     /// Set once the live send is delivered, or the wrapper's `beforeSend` dropped it: either way
     /// the next launch does not send it, and only removes its process's native report.
     var liveDelivered: Bool? = nil
@@ -109,7 +112,8 @@ extension CoralogixRum {
     func reportReactNativeFatal(_ fields: ErrorFields) -> Bool {
         guard let process = ownProcess, let session = liveCrashSession else { return false }
         let held = HeldJsFatal(crashId: HeldJsFatal.crashIdPrefix + UUID().uuidString,
-                               process: process, crashTime: Date(), session: session, fields: fields)
+                               process: process, crashTime: Date(), session: session, fields: fields,
+                               isForeground: coralogixExporter?.getAppStateManager().isForeground)
         let store = crashDeliveryStore
         guard store.storeJsFatal(held) else { return false }
         let span = makeSpan(event: .error, source: .crash, severity: .error)
@@ -220,10 +224,11 @@ extension CoralogixRum {
     /// record of its session to attribute it with, or the record did not reach disk.
     private func recordHeldFatal(_ fatal: HeldJsFatal) -> Bool {
         guard let snapshots = self.coralogixExporter?.getSessionManager().snapshotStore,
-              let counters = Self.counters(of: fatal.session, in: snapshots) else {
+              var counters = Self.counters(of: fatal.session, in: snapshots) else {
             Log.d("[JsFatalRecovery] no record of the crashed session — dropping \(fatal.crashId), its native report is sent")
             return false
         }
+        counters.isForeground = fatal.isForeground ?? counters.isForeground
         return crashDeliveryStore.save(StoredCrashRecord(crashId: fatal.crashId, kind: .native, crashTime: fatal.crashTime,
                                                          failedUploads: 0, session: fatal.session, counters: counters))
     }
