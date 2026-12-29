@@ -176,6 +176,46 @@ final class InstrumentationDataTests: XCTestCase {
         XCTAssertNil(ios["cx_rum.tv_sdk.sdk_version"])
     }
 
+    // A hybrid plugin's framework version reaches the trace copy under the same SDK object
+    // `text.cx_rum` carries it in.
+    func testBuildRumContextAttributes_frameworkVersionKeyFollowsPlatform() {
+        let ios = OtelSpan.buildRumContextAttributes(fromCxRumDict: [Keys.mobileSdk.rawValue: [Keys.frameworkVersion.rawValue: "0.73.8"]],
+                                                     viewManager: nil, sdkVersion: "0.4.0", os: "ios")
+        XCTAssertEqual(ios["cx_rum.mobile_sdk.framework_version"] as? String, "0.73.8")
+        XCTAssertEqual(ios["cx_rum.mobile_sdk.version"] as? String, "0.4.0")
+        XCTAssertNil(ios["cx_rum.tv_sdk.framework_version"])
+
+        let tv = OtelSpan.buildRumContextAttributes(fromCxRumDict: [Keys.tvSdk.rawValue: [Keys.frameworkVersion.rawValue: "0.73.8"]],
+                                                    viewManager: nil, sdkVersion: "0.4.0", os: "tvos")
+        XCTAssertEqual(tv["cx_rum.tv_sdk.framework_version"] as? String, "0.73.8")
+        XCTAssertNil(tv["cx_rum.mobile_sdk.framework_version"])
+    }
+
+    func testBuildRumContextAttributes_hybridFrameworkVersion_isMirrored() {
+        let flutter = OtelSpan(otel: mockSpan,
+                               cxRum: makeCxRum(sdkFramework: .flutter(version: "2.5.0", frameworkVersion: "3.32.0")),
+                               viewManager: nil).attributes
+        XCTAssertEqual(flutter["cx_rum.mobile_sdk.framework_version"] as? String, "3.32.0")
+        XCTAssertEqual(flutter["cx_rum.mobile_sdk.version"] as? String, "2.5.0")
+
+        let reactNative = OtelSpan(otel: mockSpan,
+                                   cxRum: makeCxRum(sdkFramework: .reactNative(version: "0.4.0", frameworkVersion: "0.73.8")),
+                                   viewManager: nil).attributes
+        XCTAssertEqual(reactNative["cx_rum.mobile_sdk.framework_version"] as? String, "0.73.8")
+    }
+
+    // Mirrors `text.cx_rum`, which leaves the field out when the version is unknown.
+    func testBuildRumContextAttributes_unknownFrameworkVersion_isNotMirrored() {
+        let frameworks: [SdkFramework] = [.swift,
+                                          .reactNative(version: "0.4.0"),
+                                          .flutter(version: "2.5.0", frameworkVersion: "")]
+        for framework in frameworks {
+            let attrs = OtelSpan(otel: mockSpan, cxRum: makeCxRum(sdkFramework: framework), viewManager: nil).attributes
+            XCTAssertEqual(attrs["cx_rum.mobile_sdk.version"] as? String, framework.version, "\(framework)")
+            XCTAssertNil(attrs["cx_rum.mobile_sdk.framework_version"], "\(framework)")
+        }
+    }
+
     func testBuildRumContextAttributes_userAgentOnEveryPlatform() {
         let tv = OtelSpan.buildRumContextAttributes(fromCxRumDict: [:], viewManager: nil,
                                                     sdkVersion: "2.20.3", os: "tvos")
@@ -475,6 +515,7 @@ final class InstrumentationDataTests: XCTestCase {
         isNavigationEvent: Bool = false,
         viewNumber: Int? = nil,
         viewName: String? = nil,
+        sdkFramework: SdkFramework = .swift,
         isForeground: Bool? = nil
     ) -> CxRum {
         let eventSpan = MockSpanData(attributes: [
@@ -515,7 +556,7 @@ final class InstrumentationDataTests: XCTestCase {
             prevSessionContext: nil,
             eventContext: EventContext(otel: eventSpan),
             logContext: LogContext(otel: emptySpan),
-            mobileSDK: MobileSDK(sdkFramework: .swift),
+            mobileSDK: MobileSDK(sdkFramework: sdkFramework),
             environment: environment,
             traceId: "trace-test",
             spanId: "span-test",

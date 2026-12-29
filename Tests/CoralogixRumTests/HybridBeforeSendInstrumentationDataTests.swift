@@ -64,10 +64,11 @@ final class HybridBeforeSendInstrumentationDataTests: XCTestCase {
                         hasEnded: true)
     }
 
-    private func makeHybridRum(captureBatchInto sink: @escaping ([[String: Any]]) -> Void) -> CoralogixRum {
+    private func makeHybridRum(sdkFramework: SdkFramework = .reactNative(version: "2.0.0"),
+                               captureBatchInto sink: @escaping ([[String: Any]]) -> Void) -> CoralogixRum {
         var opts = makeSamplingOptions(sampleRate: 100, exclude: [])
         opts.beforeSendCallBack = { batch in sink(batch) }
-        return CoralogixRum(options: opts, sdkFramework: .reactNative(version: "2.0.0"))
+        return CoralogixRum(options: opts, sdkFramework: sdkFramework)
     }
 
     private func otelAttributes(of event: [String: Any]) throws -> [String: Any] {
@@ -202,6 +203,41 @@ final class HybridBeforeSendInstrumentationDataTests: XCTestCase {
                        "page_fragments must be preserved from encode time")
         // The edit itself still propagates — preservation is scoped to page fields only.
         XCTAssertEqual(attrs["cx_rum.session_context.user_email"] as? String, "redacted@coralogix.com")
+    }
+
+    /// The bridge sees `mobile_sdk.framework_version` beside the other `mobile_sdk` fields, and
+    /// the rebuild after the JS edit keeps its `otelSpan.attributes` mirror.
+    func test_hybridPath_frameworkVersion_reachesBridgeAndSurvivesRebuild() throws {
+        let previous = CoralogixRum.mobileSDK
+        defer { CoralogixRum.mobileSDK = previous }
+        var captured: [[String: Any]] = []
+        coralogixRum = makeHybridRum(sdkFramework: .reactNative(version: "2.0.0", frameworkVersion: "0.73.8")) {
+            captured = $0
+        }
+        let exporter = try XCTUnwrap(coralogixRum.coralogixExporter)
+        let uploader = CapturingUploader()
+        exporter.spanUploader = uploader
+
+        _ = exporter.export(spans: [makeHybridSpan(eventType: .networkRequest)], explicitTimeout: nil)
+        XCTAssertEqual(captured.count, 1)
+        let handed = try XCTUnwrap(try textCxRum(of: captured[0])[Keys.mobileSdk.rawValue] as? [String: Any])
+        XCTAssertEqual(handed["framework_version"] as? String, "0.73.8")
+        XCTAssertEqual(handed[Keys.sdkVersion.rawValue] as? String, "2.0.0")
+
+        let edited = try editingCxRum(captured[0]) { cxRum in
+            var c = cxRum
+            c[Keys.labels.rawValue] = ["tier": "edited"]
+            return c
+        }
+        exporter.sendBeforeSendData(data: [edited])
+
+        let uploaded = try XCTUnwrap(uploader.uploaded?.first)
+        let sent = try XCTUnwrap(try textCxRum(of: uploaded)[Keys.mobileSdk.rawValue] as? [String: Any])
+        XCTAssertEqual(sent["framework_version"] as? String, "0.73.8")
+        let attrs = try otelAttributes(of: uploaded)
+        XCTAssertEqual(attrs["cx_rum.mobile_sdk.framework_version"] as? String, "0.73.8")
+        XCTAssertEqual((attrs["cx_rum.labels"] as? [String: Any])?["tier"] as? String, "edited",
+                       "the attributes must come from the rebuild, not the encode-time copy")
     }
 
     /// Events without instrumentation_data (anything but network-request / custom-span) must

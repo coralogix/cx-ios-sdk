@@ -21,6 +21,7 @@ public enum Keys: String {
     case errorContext = "error_context"
     case sdkVersion = "sdk_version"
     case nativeVersion = "native_version"
+    case frameworkVersion = "framework_version"
     case sessionId = "session_id"
     case sessionCreationDate = "session_creation_date"
     // Crash context written into each PLCrashReporter report; mirrors CRXCrashContext.h.
@@ -204,6 +205,9 @@ public enum Keys: String {
     case isForeground
     // Span-attr slot (not a wire key): the app's foreground state frozen at creation.
     case spanIsForeground = "cx.span.is_foreground"
+    case uiFramework = "ui_framework"
+    // Span-attr slot (not a wire key): the screen's UI framework frozen at creation.
+    case spanUIFramework = "cx.span.ui_framework"
     case threads
     case httpResponseBodySize = "http_response_body_size"
     case stackTrace

@@ -297,6 +297,8 @@ extension UIViewController {
     
     // This method will replace viewDidAppear
     @objc func cx_viewDidAppear(_ animated: Bool) {
+        // Before the navigation event below, so that event reports the screen it navigated to.
+        UIFrameworkTracker.shared.screenDidAppear(in: self.getWindow())
         if self.isKind(of: UINavigationController.self) {
             cx_viewDidAppear(animated)
         } else {

@@ -150,7 +150,8 @@ class CxRumBuilder {
                      isNavigationEvent: eventContext.type == .navigation,
                      viewNumber: resolvedViewNumber,
                      viewName: frozenViewName,
-                     isForeground: Self.frozenIsForeground(from: otel)
+                     isForeground: Self.frozenIsForeground(from: otel),
+                     uiFramework: otel.getAttribute(forKey: Keys.spanUIFramework.rawValue) as? String
         )
     }
 

@@ -352,6 +352,7 @@ public class CoralogixRum {
         // independently of the userActions instrumentation setting.
         UIViewController.swizzleViewDidAppear
         UIViewController.swizzleViewDidDisappear
+        UIFrameworkTracker.shared.sdkDidStart()
         // Touch-event swizzles are installed on demand inside
         // initializeUserActionsInstrumentation() so they are never active
         // when userActions instrumentation is disabled.
@@ -862,6 +863,19 @@ public class CoralogixRum {
         addUserMetadata(to: &span)
         addViewMetadata(to: &span)
         addAppStateMetadata(to: &span)
+        addUIFrameworkMetadata(to: &span)
+    }
+
+    /// Freezes the UI framework of the screen now showing onto the span at creation, with the view.
+    private func addUIFrameworkMetadata(to span: inout any Span) {
+        guard let framework = Self.currentUIFramework else { return }
+        span.setAttribute(key: Keys.spanUIFramework.rawValue, value: framework)
+    }
+
+    /// nil in a React Native or Flutter app, where `framework` already says what draws the screen.
+    internal static var currentUIFramework: String? {
+        guard mobileSDK.sdkFramework.isNative else { return nil }
+        return UIFrameworkTracker.shared.current?.rawValue
     }
 
     /// Freezes the app's state onto the span at creation, so an event made in the foreground and
