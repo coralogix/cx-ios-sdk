@@ -986,8 +986,10 @@ final class MockSessionReplay: SessionReplayInterface {
         
     }
     
+    private(set) var sessionIds: [String] = []
+
     func update(sessionId: String) {
-        
+        sessionIds.append(sessionId)
     }
     
     /// Whether the double reports itself as recording; the finger-down capture is gated on it.

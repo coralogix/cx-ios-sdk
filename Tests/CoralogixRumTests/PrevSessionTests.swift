@@ -255,6 +255,20 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertEqual(try prevSession(in: session)[Wire.hasRecording] as? Bool, true)
     }
 
+    /// Session replay outlives a shutdown, so a new init has to tell it which session it records now.
+    func test_initAfterShutdown_movesSessionReplayToTheNewSession() throws {
+        let savedReplay = SdkManager.shared.getSessionReplay()
+        defer { SdkManager.shared.register(sessionReplayInterface: savedReplay) }
+        let (sdk, _) = try start()
+        let replay = MockSessionReplay()
+        SdkManager.shared.register(sessionReplayInterface: replay)
+        sdk.shutdown()
+
+        let (_, manager) = try start()
+
+        XCTAssertEqual(replay.sessionIds.last, try identity(of: manager).id)
+    }
+
     func test_anUploadOfTheLiveSession_marksIt() throws {
         let (sdk, manager) = try start()
 

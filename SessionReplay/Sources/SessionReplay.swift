@@ -220,7 +220,8 @@ public class SessionReplay: SessionReplayInterface {
             }
             coralogixSdk.periodicallyCaptureEventTriggered()
             sessionReplayModel.captureTimer = Timer.scheduledTimer(withTimeInterval: sessionReplayOptions.captureTimeInterval, repeats: true) { _ in
-                coralogixSdk.periodicallyCaptureEventTriggered()
+                // Looked up on every tick: recording goes on over a shutdown and a new init.
+                SdkManager.shared.getCoralogixSdk()?.periodicallyCaptureEventTriggered()
             }
         }
     }
