@@ -95,27 +95,6 @@ public class SessionManager {
     /// The session every event of the live one names as its previous one. Guarded by `sessionLock`.
     private var prevSession: PrevSession?
 
-    /// The session live when the SDK was shut down, for the first session of the next init in this
-    /// process, which has a manager of its own. Taken once, so it is never named by a later one.
-    private static var sessionLiveAtShutdown: PrevSession?
-    /// A leaf lock: taken alone or inside `sessionLock`, never the other way round.
-    private static let sessionLiveAtShutdownLock = NSLock()
-
-    private static func exchangeSessionLiveAtShutdown(_ session: PrevSession?) -> PrevSession? {
-        sessionLiveAtShutdownLock.lock()
-        defer { sessionLiveAtShutdownLock.unlock() }
-        let previous = sessionLiveAtShutdown
-        sessionLiveAtShutdown = session
-        return previous
-    }
-
-    private static func markSessionLiveAtShutdownRecorded(_ sessionId: String) {
-        sessionLiveAtShutdownLock.lock()
-        defer { sessionLiveAtShutdownLock.unlock() }
-        guard let session = sessionLiveAtShutdown, session.id == sessionId else { return }
-        sessionLiveAtShutdown = session.recorded
-    }
-
     /// The last few sessions this process ended, oldest first, each with the stamp its spans last carried.
     /// A hybrid request is reported at completion, so one that started in an ended session is reported in it
     /// from here — even if more than one rotation happened while it was in flight.
@@ -401,8 +380,7 @@ public class SessionManager {
     }
 
     /// A recording of `sessionId` reached the server. The upload can end after the session did, and
-    /// then it is the previous session that was recorded, not the live one — or, after a shutdown,
-    /// the one kept for the next init.
+    /// then it is the previous session that was recorded, not the live one.
     func markRecorded(_ sessionId: String) {
         sessionLock.lock()
         let isLive = sessionMetadata?.sessionId == sessionId
@@ -412,7 +390,6 @@ public class SessionManager {
             prevSession = prev.recorded
             notifyCrashStampLocked()
         }
-        if !isLive { Self.markSessionLiveAtShutdownRecorded(sessionId) }
         sessionLock.unlock()
         if changed { notifyCountersChanged() }
     }
@@ -730,9 +707,6 @@ public class SessionManager {
 
     public func shutdown() {
         sessionLock.lock()
-        if let live = liveAsPrevSessionLocked() {
-            _ = Self.exchangeSessionLiveAtShutdown(live)
-        }
         self.sessionMetadata = SessionMetadata(sessionId: "",
                                                sessionCreationDate: 0,
                                                using: KeychainManager())
@@ -810,7 +784,7 @@ public class SessionManager {
         }
         let endedUnsent = _isSessionErrorOnly && !liveStartedIdle && !liveSentSomethingLocked()
         self.unsentHeldSession = endedUnsent ? liveIdentityLocked() : nil
-        self.prevSession = priorExisted ? liveAsPrevSessionLocked() : Self.exchangeSessionLiveAtShutdown(nil)
+        self.prevSession = liveAsPrevSessionLocked()
         self.liveStartedIdle = isIdle
         self.prevSessionMetadata = self.sessionMetadata
         if let ended = self.prevSessionMetadata?.sessionId, !ended.isEmpty {

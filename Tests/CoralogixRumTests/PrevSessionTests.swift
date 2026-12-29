@@ -35,8 +35,6 @@ final class PrevSessionTests: XCTestCase {
     override func setUp() {
         super.setUp()
         savedCrashSession = CRXCrashContext.sections[Keys.crashContextSession.rawValue] as? [String: Any]
-        // Takes the session an earlier test's shutdown left for the next init.
-        _ = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
     }
 
     override func tearDown() {
@@ -94,15 +92,29 @@ final class PrevSessionTests: XCTestCase {
     // MARK: - The first session of a launch
 
     func test_theFirstSessionOfALaunch_hasNone() throws {
-        let (sdk, _) = try start()
-        // A manager of its own: `sdk` may follow an instance an earlier test shut down.
-        let first = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
-        let stamped = Dictionary(uniqueKeysWithValues: first.sessionSpanAttributes().map { ($0.key, AttributeValue.string($0.value)) })
+        let (sdk, manager) = try start()
 
-        let session = try sessionContext(of: makeSamplingSpan(eventType: .log, extraAttributes: stamped), in: sdk)
+        let session = try sessionContext(in: sdk)
 
-        XCTAssertEqual(session[Wire.sessionId] as? String, first.currentSessionId)
+        XCTAssertEqual(session[Wire.sessionId] as? String, try identity(of: manager).id)
         XCTAssertNil(session[Wire.prevSession])
+    }
+
+    /// As in the browser: a new init starts with no previous session, so two users are not linked.
+    func test_initAfterShutdown_hasNone_untilTheNextRotation() throws {
+        let (sdk, manager) = try start()
+        let beforeShutdown = try identity(of: manager)
+        sdk.shutdown()
+
+        let (again, secondManager) = try start()
+        let first = try identity(of: secondManager)
+        let session = try sessionContext(in: again)
+        XCTAssertNotEqual(first, beforeShutdown)
+        XCTAssertEqual(session[Wire.sessionId] as? String, first.id)
+        XCTAssertNil(session[Wire.prevSession])
+
+        again.createNewSession()
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), first)
     }
 
     // MARK: - Sessions that started while the user was away
@@ -145,16 +157,6 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), returned)
     }
 
-    func test_shutdownWhileAway_handsOverTheLastSeenSession() throws {
-        let (sdk, manager) = try start()
-        let seen = try passAnHourAway(manager)
-        sdk.shutdown()
-
-        let (again, _) = try start()
-
-        XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), seen)
-    }
-
     /// The user is away, and work in the background reads the session after its hour is over.
     /// Returns the session that ended.
     @discardableResult
@@ -163,43 +165,6 @@ final class PrevSessionTests: XCTestCase {
         let ended = try expireLiveSession(of: manager)
         XCTAssertNotEqual(manager.getSessionMetadata()?.sessionId, ended.id)
         return ended
-    }
-
-    // MARK: - Shutdown and init again
-
-    func test_initAfterShutdown_carriesTheSessionLiveAtShutdown() throws {
-        let (sdk, manager) = try start()
-        let ended = try identity(of: manager)
-        sdk.shutdown()
-
-        let (again, _) = try start()
-
-        XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), ended)
-    }
-
-    /// The stopped manager keeps observing activity and can still rotate; those sessions sent nothing.
-    func test_aRotationAfterShutdown_doesNotReplaceTheSessionLiveAtShutdown() throws {
-        let (sdk, manager) = try start()
-        let ended = try identity(of: manager)
-        sdk.shutdown()
-        manager.setupSessionMetadata()
-
-        let (again, _) = try start()
-
-        XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), ended)
-    }
-
-    func test_onlyTheFirstInitAfterAShutdown_carriesIt() throws {
-        let (sdk, manager) = try start()
-        let ended = try identity(of: manager)
-        sdk.shutdown()
-
-        let next = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
-        let later = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
-
-        XCTAssertEqual(next.lastPublishedCrashStamp?.prevSession?.id, ended.id)
-        XCTAssertNotNil(later.lastPublishedCrashStamp)
-        XCTAssertNil(later.lastPublishedCrashStamp?.prevSession, "it was already named by the first one")
     }
 
     // MARK: - Recording flags
@@ -245,18 +210,6 @@ final class PrevSessionTests: XCTestCase {
                        "a crash now must carry it too")
     }
 
-    func test_anUploadThatEndsBetweenShutdownAndInit_marksTheSessionItRecorded() throws {
-        let (sdk, manager) = try start()
-        let ended = try identity(of: manager)
-        sdk.shutdown()
-
-        sdk.sessionWasRecorded(ended.id)
-
-        let session = try sessionContext(in: start().0)
-        XCTAssertEqual(try prevIdentity(in: session), ended)
-        XCTAssertEqual(try prevSession(in: session)[Wire.hasRecording] as? Bool, true)
-    }
-
     // MARK: - A session that sent nothing
 
     func test_aSampledOutSession_isPassedOver() throws {
@@ -291,18 +244,6 @@ final class PrevSessionTests: XCTestCase {
         sdk.createNewSession()
 
         XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), reporting)
-    }
-
-    func test_shutdownInASampledOutSession_handsOverTheLastSentOne() throws {
-        let (sdk, manager) = try start()
-        let sent = try identity(of: manager)
-        sdk.createNewSession()
-        manager.setSessionSampledIn(false)
-        sdk.shutdown()
-
-        let (again, _) = try start()
-
-        XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), sent)
     }
 
     func test_aSessionHeldForAnError_isNamedOnlyOnceItHadOne() throws {
