@@ -329,6 +329,10 @@ public class SessionManager {
                                        value: String(_isSessionErrorOnly))
     }
 
+    /// Whether the live session started while the user was away. Its events are dropped at export, so
+    /// the session after it names the one before it instead. Guarded by `sessionLock`.
+    private var liveStartedIdle = false
+
     /// The session a recording was last known for. Kept by id, so a rotation leaves the new session
     /// unrecorded with nothing to reset. Guarded by `sessionLock`.
     private var recordedSessionId: String?
@@ -664,10 +668,12 @@ public class SessionManager {
         return result
     }
     
-    /// The live session as the one after it names it; nil when there is none, or after shutdown.
+    /// The live session as the one after it names it, or the one before it when the live one started
+    /// while the user was away; nil when there is none, or after shutdown.
     /// PRECONDITION: caller holds `sessionLock`.
     private func liveAsPrevSessionLocked() -> PrevSession? {
         guard let live = sessionMetadata, !live.sessionId.isEmpty else { return nil }
+        guard !liveStartedIdle else { return prevSession }
         return PrevSession(id: live.sessionId, creationDate: live.sessionCreationDate, hasRecording: wasRecorded(live.sessionId))
     }
 
@@ -752,6 +758,7 @@ public class SessionManager {
             }
         }
         self.prevSession = priorExisted ? liveAsPrevSessionLocked() : Self.exchangeSessionLiveAtShutdown(nil)
+        self.liveStartedIdle = isIdle
         self.prevSessionMetadata = self.sessionMetadata
         if let ended = self.prevSessionMetadata?.sessionId, !ended.isEmpty {
             self.endedSessionIdCallback?(ended)
@@ -844,11 +851,13 @@ public class SessionManager {
         // the race window.
         sessionLock.lock()
         var pending: RotationPendingCallbacks? = nil
-        if isIdle {
+        let wasIdle = isIdle
+        // Before the rotation: the session a return starts is not one that started while away.
+        lastActivity = Date()
+        if wasIdle {
             Log.d("[SDK] transitioning from idle to active state")
             pending = performRotationLocked()
         }
-        lastActivity = Date()
         sessionLock.unlock()
 
         if let pending {

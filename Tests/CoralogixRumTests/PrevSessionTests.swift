@@ -104,6 +104,69 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertNil(session[Wire.prevSession])
     }
 
+    // MARK: - Sessions that started while the user was away
+
+    /// Events are dropped while the user is away, so a session that starts then is never seen.
+    func test_aSessionStartedWhileIdle_isPassedOver_whenTheUserReturns() throws {
+        let (sdk, manager) = try start()
+        manager.hasRecording = true
+        let seen = try passAnHourAway(manager)
+        let unseen = try identity(of: manager)
+        XCTAssertNotEqual(unseen.id, seen.id, "the hour limit must have started a session")
+
+        manager.updateActivityTime()
+
+        let session = try sessionContext(in: sdk)
+        XCTAssertNotEqual(session[Wire.sessionId] as? String, unseen.id)
+        XCTAssertEqual(try prevIdentity(in: session), seen)
+        XCTAssertEqual(try prevSession(in: session)[Wire.hasRecording] as? Bool, true)
+    }
+
+    func test_severalSessionsStartedWhileIdle_areAllPassedOver() throws {
+        let (sdk, manager) = try start()
+        let seen = try passAnHourAway(manager)
+        try passAnHourAway(manager)
+
+        manager.updateActivityTime()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), seen)
+    }
+
+    /// The session the return itself starts is a seen one, though the user was away until then.
+    func test_theSessionAReturnStarts_isNamedByTheNextOne() throws {
+        let (sdk, manager) = try start()
+        try passAnHourAway(manager)
+        manager.updateActivityTime()
+        let returned = try identity(of: manager)
+
+        sdk.createNewSession()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), returned)
+    }
+
+    func test_shutdownWhileAway_handsOverTheLastSeenSession() throws {
+        let (sdk, manager) = try start()
+        let seen = try passAnHourAway(manager)
+        sdk.shutdown()
+
+        let (again, _) = try start()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: again)), seen)
+    }
+
+    /// The user is away, and work in the background reads the session after its hour is over.
+    /// Returns the session that ended.
+    @discardableResult
+    private func passAnHourAway(_ manager: SessionManager) throws -> Identity {
+        manager.lastActivity = Date().addingTimeInterval(-(2 * 60 * 60))
+        var live = try XCTUnwrap(manager.sessionMetadata)
+        live.sessionCreationDate = Date().addingTimeInterval(-3601).timeIntervalSince1970
+        manager.sessionMetadata = live
+        let ended = try identity(of: manager)
+        XCTAssertNotEqual(manager.getSessionMetadata()?.sessionId, ended.id)
+        return ended
+    }
+
     // MARK: - Shutdown and init again
 
     func test_initAfterShutdown_carriesTheSessionLiveAtShutdown() throws {
