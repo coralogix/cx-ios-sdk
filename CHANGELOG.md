@@ -8,11 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
-## [2.29.0] - 2026-12-27
+## [2.29.0] - 2026-12-29
 
 ### Added
 - React Native and Flutter apps now report their framework version in `mobile_sdk.framework_version`.
 - Events from native iOS apps now carry `mobile_sdk.ui_framework`: `swiftui` when the screen they happened on uses SwiftUI, `uikit` otherwise.
+
+## [2.28.1] - 2026-12-28
+
+### Fixed
+- `isForeground` is now correct in the app's own foreground and background handlers, such as `sceneWillEnterForeground` and `sceneDidEnterBackground`, and in SwiftUI apps that iOS starts in the background.
 
 ## [2.28.0] - 2026-12-23
 

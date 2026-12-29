@@ -58,6 +58,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// `nil` before the first one. Readable from any thread, unlike `UIApplication.applicationState`.
 @property (class, nonatomic, readonly, nullable) NSNumber *lastKnownForeground;
 
+/// Whether `UIApplication` exists yet. It does not in a SwiftUI app's `App.init()`, where every
+/// question about its state would read as "active". Main thread only.
+@property (class, nonatomic, readonly) BOOL hasApplication;
+
 /// Returns `YES` exactly once per process. A process has one launch, but the SDK can be
 /// initialized more than once in it (shutdown and re-init, a Flutter hot restart); without a
 /// process-wide claim every init would report that one launch again.
