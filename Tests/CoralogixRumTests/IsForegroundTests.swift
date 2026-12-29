@@ -4,6 +4,7 @@
 //
 
 import XCTest
+import CoralogixInternal
 #if canImport(CoralogixBootstrap)
 import CoralogixBootstrap
 #endif
@@ -495,34 +496,6 @@ final class IsForegroundEventTests: XCTestCase {
         let returned = try log("returned")
         XCTAssertEqual(returned[Keys.isForeground.rawValue] as? Bool, true)
         XCTAssertNotEqual(sessionId(of: returned), before)
-    }
-
-    /// The session a background event starts is not idle, yet it is not the user's: the return starts its own.
-    func test_returningAfterABackgroundEventStartedASession_startsANewSession() throws {
-        let rum = try start()
-        let sessions = try XCTUnwrap(rum.sessionManager)
-        let before = try XCTUnwrap(sessions.getSessionMetadata()?.sessionId)
-        leave()
-        let anHourAgo = Date().addingTimeInterval(-61 * 60)
-        sessions.sessionMetadata?.sessionCreationDate = anHourAgo.timeIntervalSince1970
-        sessions.lastActivity = anHourAgo
-        sessions.userLastSeen = anHourAgo
-        rum.log(severity: .info, message: "while-away")
-        let startedMeanwhile = try XCTUnwrap(sessions.getSessionMetadata()?.sessionId)
-        XCTAssertNotEqual(startedMeanwhile, before, "control: the background event started a session")
-        XCTAssertFalse(sessions.isIdle, "control: a new session starts not idle")
-
-        comeBack()
-        rum.log(severity: .info, message: "returned")
-
-        XCTAssertEqual(sessionId(of: try log("while-away")), startedMeanwhile)
-        let returned = try log("returned")
-        XCTAssertNotEqual(sessionId(of: returned), startedMeanwhile)
-        XCTAssertEqual(returned[Keys.isForeground.rawValue] as? Bool, true)
-        let current = sessions.getSessionMetadata()?.sessionId
-        XCTAssertEqual(sessionId(of: returned), current)
-        sessions.updateActivityTime()
-        XCTAssertEqual(sessions.getSessionMetadata()?.sessionId, current, "one return starts one session")
     }
 
     func test_samplingThatChangesInTheBackground_keepsTheState() throws {

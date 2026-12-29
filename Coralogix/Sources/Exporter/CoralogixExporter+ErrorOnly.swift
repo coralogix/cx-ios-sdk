@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import CoralogixInternal
 
 /// The drain is built in the exporter's `init`, before `self` can be captured.
 final class WeakExporter {

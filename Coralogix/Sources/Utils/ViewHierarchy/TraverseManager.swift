@@ -9,6 +9,7 @@ import Foundation
 #if canImport(UIKit)
 import UIKit
 #endif
+import CoralogixInternal
 
 extension CoralogixRum {
     public func setupNotificationObservers() {
@@ -33,12 +34,20 @@ extension CoralogixRum {
     }
     
     private func startCXTraverse() {
-        if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let window = windowScene.windows.first {
-            // Now you have access to the main UIWindow
-            if let rootViewController = rootViewControllerFrom(window: window) {
-                // Root view controller found
+        if #available(iOS 13.0, *) {
+            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+               let window = windowScene.windows.first {
+                // Now you have access to the main UIWindow
+                if let rootViewController = rootViewControllerFrom(window: window) {
+                    // Root view controller found
+                }
             }
+        } else {
+            //            if let appDelegate = UIApplication.shared.delegate as? AppDelegate,
+            //               let window = appDelegate.window {
+            //                // Access the window for non-scene based applications
+            //                print(window)
+            //            }
         }
     }
     

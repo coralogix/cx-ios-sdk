@@ -298,7 +298,12 @@ final class SlowFrozenFramesDetector {
 
     private func updateRefreshRateAndBudget() {
         // Prefer UIScreen.main.maximumFramesPerSecond for the active display
-        let hz = max(UIScreen.main.maximumFramesPerSecond, 60)
+        let hz: Int
+        if #available(iOS 10.3, *) {
+            hz = max(UIScreen.main.maximumFramesPerSecond, 60)
+        } else {
+            hz = 60
+        }
         refreshRateHz = Double(hz)
         slowBudgetMs = 1000.0 / refreshRateHz
     }

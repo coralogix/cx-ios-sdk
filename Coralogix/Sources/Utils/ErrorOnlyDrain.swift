@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import CoralogixInternal
 
 /// Sends what a session held until its error (`ErrorOnlyBuffer`), in paced requests on a queue of
 /// its own, so live events are never held up behind it.

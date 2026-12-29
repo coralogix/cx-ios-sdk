@@ -7,8 +7,7 @@
 
 struct InternalContext {
     let eventName: String
-    /// An object, or a bare string (the recording log's reason).
-    let data: Any
+    let data: [String: Any]
 
     func getDictionary() -> [String: Any] {
         var result: [String: Any] = [:]

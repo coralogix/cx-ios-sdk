@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import CoralogixInternal
 
 class CxRumBuilder {
     private let otel: SpanDataProtocol
@@ -40,6 +41,7 @@ class CxRumBuilder {
         let userMetadata = options.userContext?.userMetadata
         let accountId = options.userContext?.accountId
         let accountName = options.userContext?.accountName
+        let hasRecording = sessionManager.doesSessionHasRecording()
         var timeStamp = otel.getStartTime() ?? Date().timeIntervalSince1970
         var prevSessionContext: SessionContext? = nil
         
@@ -47,11 +49,11 @@ class CxRumBuilder {
         guard var sessionContext = SessionContext(otel: otel,
                                                   userMetadata: userMetadata,
                                                   accountId: accountId,
-                                                  accountName: accountName) else {
+                                                  accountName: accountName,
+                                                  hasRecording: hasRecording) else {
             Log.w("[CxRumBuilder] Dropping span due to missing session attributes")
             return nil
         }
-        sessionContext.hasRecording = sessionManager.hasRecording(forSession: sessionContext.sessionId)
 
         // SessionManager's counters and snapshot throttle describe the live session only.
         let isLiveSession = sessionManager.isLiveSession(sessionContext.sessionId)
@@ -104,7 +106,7 @@ class CxRumBuilder {
                                                 userMetadata: userMetadata,
                                                 accountId: accountId,
                                                 accountName: accountName,
-                                                hasRecording: sessionContext.hasRecording)
+                                                hasRecording: hasRecording)
         }
         
         // Patch, in case of session creation date is bigger that log timeStamp
@@ -178,11 +180,16 @@ class CxRumBuilder {
     private func buildInternalContext(for eventContext: EventContext) -> InternalContext? {
         guard eventContext.type == .internalKey else { return nil }
 
-        if let name = otel.getAttribute(forKey: Keys.internalEventName.rawValue) as? String {
+        // session_replay_init carries its own snapshot as a span attribute (it lives in the
+        // SessionReplay module, which the exporter can't reach). The SDK-init log carries no
+        // sub-type attribute and reconstructs its payload from the live exporter options.
+        // CX-44984 lesson #1: without this branch the span has the right attributes but
+        // internal_context never lands on the wire.
+        if let internalEventType = otel.getAttribute(forKey: Keys.internalEventType.rawValue) as? String,
+           internalEventType == Keys.sessionReplayInit.rawValue {
             let data = (otel.getAttribute(forKey: Keys.internalEventData.rawValue) as? String)
-                .flatMap { $0.data(using: .utf8) }
-                .flatMap { try? JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }
-            return InternalContext(eventName: name, data: data ?? [String: Any]())
+                .flatMap { Helper.convertJsonStringToDict(jsonString: $0) } ?? [:]
+            return InternalContext(eventName: internalEventType, data: data)
         }
         return InternalContext(eventName: Keys.initKey.rawValue, data: options.getInitData())
     }

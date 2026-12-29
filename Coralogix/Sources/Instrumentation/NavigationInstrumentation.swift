@@ -6,9 +6,10 @@
 //
 
 import Foundation
+import CoralogixInternal
 
 extension CoralogixRum {
-    func initializeNavigationInstrumentation() {
+    public func initializeNavigationInstrumentation() {
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(handleNotification(notification:)),
                                                name: .cxRumNotification, object: nil)
@@ -36,11 +37,23 @@ extension CoralogixRum {
 
                 coralogixExporter?.set(cxView: cxView)
 
-                makeSpan(event: .navigation, source: nil, severity: .info).end()
+                let span = makeSpan(event: .navigation, source: nil, severity: .info)
+                handleAppearStateIfNeeded(cxView: cxView, span: span) { span.end() }
                 return
             }
         }
         coralogixExporter?.set(cxView: cxView)
     }
-
+    
+    /// Attaches a session-replay frame to an appear-navigation span. `finish` runs exactly once —
+    /// including for a disappear event, which captures nothing — and is where the caller ends the
+    /// span; the capture resolves asynchronously.
+    internal func handleAppearStateIfNeeded(cxView: CXView, span: any Span,
+                                           then finish: @escaping () -> Void) {
+        guard cxView.state == .notifyOnAppear else {
+            finish()
+            return
+        }
+        recordScreenshotForSpan(on: span) { _ in finish() }
+    }
 }

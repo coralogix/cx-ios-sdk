@@ -5,6 +5,7 @@
 
 import XCTest
 import UIKit
+import CoralogixInternal
 @testable import Coralogix
 
 /// A hybrid-reported interaction (`setUserInteraction`) is redacted and flagged on the same
@@ -36,6 +37,7 @@ final class MaskedHybridInteractionTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        SdkManager.shared.register(sessionReplayInterface: nil)
         coralogixRum?.shutdown()
         coralogixRum = nil
     }

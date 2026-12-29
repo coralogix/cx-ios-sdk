@@ -7,6 +7,7 @@
 
 import Foundation
 import XCTest
+import CoralogixInternal
 @testable import Coralogix
 
 final class SessionContextTests: XCTestCase {
@@ -96,7 +97,7 @@ final class SessionContextTests: XCTestCase {
         XCTAssertNil(dictionary[Keys.accountName.rawValue])
     }
 
-    func testHasRecording() {
+    func testHasSessionReplay() {
         guard let context = SessionContext(otel: mockSpanData,
                                           userMetadata: ["role": "admin"],
                                           hasRecording: true) else {

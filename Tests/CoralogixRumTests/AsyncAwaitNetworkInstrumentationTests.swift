@@ -11,6 +11,7 @@
 //
 
 import XCTest
+import CoralogixInternal
 @testable import Coralogix
 
 @available(macOS 12.0, iOS 15.0, tvOS 15.0, watchOS 8.0, *)
@@ -117,7 +118,6 @@ final class CoerceToIntTests: XCTestCase {
     }
 
     override func tearDown() {
-        sut.shutdown() // RUM keeps itself alive until shutdown, so dropping it is not enough
         sut = nil
         super.tearDown()
     }

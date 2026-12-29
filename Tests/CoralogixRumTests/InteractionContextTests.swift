@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import CoralogixInternal
 @testable import Coralogix
 
 final class InteractionContextTests: XCTestCase {
@@ -261,13 +262,16 @@ final class InteractionContextTests: XCTestCase {
         let cell = UITableViewCell()
         cell.textLabel?.text = "   "
         cell.accessibilityLabel = "Item Row"
-        cell.contentConfiguration = nil
+        if #available(iOS 14.0, *) {
+            cell.contentConfiguration = nil
+        }
         XCTAssertEqual(safeInnerText(from: cell), "Item Row",
                        "Whitespace-only textLabel must fall through to accessibilityLabel")
     }
 
     /// UITableViewCell with a UIListContentConfiguration whose text and secondaryText are both
     /// empty/whitespace must fall through to accessibilityLabel, not return an empty string.
+    @available(iOS 14.0, *)
     func testSafeInnerText_tableViewCell_listConfigEmptyText_fallsBackToAccessibilityLabel() {
         let cell = UITableViewCell()
         var config = UIListContentConfiguration.cell()
@@ -281,6 +285,7 @@ final class InteractionContextTests: XCTestCase {
 
     /// UIListContentConfiguration with a non-empty secondaryText (and nil/empty primary text)
     /// must return secondaryText — not fall through.
+    @available(iOS 14.0, *)
     func testSafeInnerText_tableViewCell_listConfigSecondaryTextOnly_returnsSecondaryText() {
         let cell = UITableViewCell()
         var config = UIListContentConfiguration.cell()

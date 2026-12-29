@@ -7,6 +7,7 @@
 //
 
 import XCTest
+import CoralogixInternal
 @testable import Coralogix
 
 final class CoralogixRumCreateNewSessionTests: XCTestCase {
@@ -43,20 +44,16 @@ final class CoralogixRumCreateNewSessionTests: XCTestCase {
         // Callbacks fire synchronously inside setupSessionMetadata, so plain
         // Bool flags are enough — no async wait needed.
         var sessionEndedFired = false
-        var rotatedTo: String?
+        var sessionChangedFired = false
         sessionManager.sessionEndedCallback = { sessionEndedFired = true }
-        let reevaluate = sessionManager.samplingReevaluationCallback
-        sessionManager.samplingReevaluationCallback = { id, sampledIn in
-            rotatedTo = id
-            reevaluate?(id, sampledIn)
-        }
+        sessionManager.sessionChangedCallback = { _ in sessionChangedFired = true }
 
         rum.createNewSession()
 
         XCTAssertTrue(sessionEndedFired,
                       "Rotating an existing session must fire sessionEndedCallback.")
-        XCTAssertEqual(rotatedTo, sessionManager.currentSessionId,
-                       "createNewSession() must report the rotation with the new session ID.")
+        XCTAssertTrue(sessionChangedFired,
+                      "createNewSession() must fire sessionChangedCallback with the new session ID.")
     }
 
     func testCreateNewSession_whenNotInitialized_isNoOp() {

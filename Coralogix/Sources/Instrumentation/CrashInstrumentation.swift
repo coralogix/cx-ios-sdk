@@ -7,6 +7,7 @@
 
 import Foundation
 import CrashReporter
+import CoralogixInternal
 #if canImport(CoralogixBootstrap)
 // SPM builds the bootstrap as its own module; under CocoaPods it is part of this pod.
 import CoralogixBootstrap
@@ -15,7 +16,7 @@ import CoralogixBootstrap
 extension CoralogixRum: StoredCrashSending {
     /// Installs crash capture for this launch. Recovering the crashes earlier launches left behind
     /// is a separate step, `recoverPendingCrashes`, which does not depend on this one.
-    func initializeCrashInstrumentation() {
+    public func initializeCrashInstrumentation() {
         guard Self.installedCrashReporter() != nil else { return }
 
         switch FirebaseRuntimeDetector.presence() {
@@ -408,7 +409,7 @@ extension CoralogixRum: StoredCrashSending {
         case .readable(let crash):
             exporter.awaitCrashUpload(id: crash.crashId, completion)
             self.emitRecoveredCrash(crash, as: record)
-            self.flushSpans()
+            self.flush()
         case .notReadableYet:
             completion(CrashUploadAnswer(outcome: .notAttempted))
         case .corrupt:
@@ -425,7 +426,7 @@ extension CoralogixRum: StoredCrashSending {
         case .readable(let marker):
             exporter.awaitCrashUpload(id: record.crashId, completion)
             self.emitRecoveredHang(marker, as: record)
-            self.flushSpans()
+            self.flush()
         case .notReadableYet:
             completion(CrashUploadAnswer(outcome: .notAttempted))
         case .corrupt:

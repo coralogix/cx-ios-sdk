@@ -5,6 +5,7 @@
 //  Created by Tomer Har Yoffi on 30/08/2025.
 //
 import Foundation
+import CoralogixInternal
 #if canImport(UIKit)
 import UIKit
 #endif

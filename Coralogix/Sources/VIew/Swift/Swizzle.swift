@@ -9,6 +9,7 @@
 import UIKit
 #endif
 import SwiftUI
+import CoralogixInternal
 import ObjectiveC.runtime
 
 public struct CXView {
@@ -215,7 +216,7 @@ extension UIApplication {
                 guard let view = touch.view else { continue }
                 ScrollTracker.shared.recordBegan(touch, view: view)
                 // Nothing is classified yet, so the finger-down goes out as a click in the `.began`
-                // phase: a span never wants it this early.
+                // phase: session replay wants its frame this early, a span never does.
                 if isSingleTouch {
                     NotificationCenter.default.post(
                         name: .cxRumNotificationUserActions,
@@ -340,7 +341,7 @@ extension UIViewController {
             
             return nil
         } else {
-            // tvOS, where the iOS 15 check above is false
+            // For iOS 13 and 14
             return UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene })
                 .flatMap({ $0.windows })

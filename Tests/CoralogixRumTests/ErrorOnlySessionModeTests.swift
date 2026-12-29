@@ -7,6 +7,7 @@
 //
 
 import XCTest
+import CoralogixInternal
 @testable import Coralogix
 
 final class ErrorOnlySessionModeTests: XCTestCase {
@@ -151,9 +152,8 @@ final class ErrorOnlySessionModeTests: XCTestCase {
 
     func testNetworkRequestSampling_errorOnlySession_isSampled() throws {
         let rum = CoralogixRum(options: makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
+        defer { rum.shutdown() }
         XCTAssertTrue(rum.networkRequestSampling().isSampled)
-        // A second init while one runs is ignored, so the first goes before the second starts.
-        rum.shutdown()
 
         let dropped = CoralogixRum(options: makeErrorOnlyOptions(sampleRate: 0))
         defer { dropped.shutdown() }

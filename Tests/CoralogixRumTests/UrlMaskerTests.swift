@@ -7,6 +7,7 @@
 //
 
 import XCTest
+import CoralogixInternal
 @testable import Coralogix
 
 final class UrlMaskerTests: XCTestCase {

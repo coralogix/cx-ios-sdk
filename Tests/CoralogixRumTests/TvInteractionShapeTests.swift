@@ -5,6 +5,7 @@
 
 import XCTest
 import UIKit
+import CoralogixInternal
 @testable import Coralogix
 
 /// On tvOS `beforeSend` sees the whole `interaction_context`, `is_masked_element` included, and

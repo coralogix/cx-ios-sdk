@@ -20,6 +20,7 @@
 //
 
 import XCTest
+import CoralogixInternal
 @testable import Coralogix
 
 final class InstrumentationGatingTests: XCTestCase {

@@ -10,6 +10,7 @@
 import UIKit
 import Combine
 import Coralogix
+import CoralogixInternal
 
 final class LogSamplingDecouplingViewController: UIViewController {
 
@@ -264,7 +265,8 @@ final class LogSamplingDecouplingViewController: UIViewController {
         btn.setTitle(" " + title, for: .normal)
         btn.setImage(UIImage(systemName: icon), for: .normal)
         btn.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        // contentEdgeInsets is deprecated in iOS 15 (replaced by UIButton.Configuration); the demo keeps the older API.
+        // contentEdgeInsets is deprecated in iOS 15 (replaced by UIButton.Configuration),
+        // but the demo app's deployment target is iOS 13 so the modern API isn't available.
         btn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         btn.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.12)
         btn.layer.cornerRadius = 10

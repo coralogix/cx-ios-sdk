@@ -6,9 +6,10 @@
 //
 
 import Foundation
+import CoralogixInternal
 
 extension CoralogixRum {
-    func initializeMobileVitalsInstrumentation() {
+    public func initializeMobileVitalsInstrumentation() {
         self.metricsManager.addMetricKitObservers()
         self.metricsManager.startMonitoring(using: self.options )
     }
