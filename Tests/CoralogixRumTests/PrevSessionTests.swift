@@ -40,6 +40,7 @@ final class PrevSessionTests: XCTestCase {
     override func tearDown() {
         rum?.shutdown()
         rum = nil
+        CoralogixRum.mobileSDK = MobileSDK()
         CRXCrashContext.setSection(Keys.crashContextSession.rawValue, value: savedCrashSession)
         super.tearDown()
     }
@@ -234,16 +235,46 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertNil(session[Wire.prevSession])
     }
 
-    /// With any type excluded from sampling, the session's own init is sent too.
-    func test_aSampledOutSessionThatStillReports_isNamed() throws {
-        let (sdk, manager) = try start(makeSamplingOptions(sampleRate: 100, exclude: [.errors]))
+    /// With a type excluded from sampling the session's init goes out too, but it is not shown anywhere.
+    func test_aSampledOutSession_isNamedOnlyOnceItSentMoreThanItsInit() throws {
+        let (sdk, manager) = try startSampledOut(exclude: [.errors])
+        export(try spanData(ofEvent: .internalKey, in: sdk), from: sdk)
         sdk.createNewSession()
-        manager.setSessionSampledIn(false)
-        let reporting = try identity(of: manager)
+        XCTAssertNil(try sessionContext(in: sdk)[Wire.prevSession], "the first one sent only its init")
+        let withError = try identity(of: manager)
+        export(try errorSpan(in: sdk), from: sdk)
 
         sdk.createNewSession()
 
-        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), reporting)
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), withError)
+    }
+
+    func test_anEventOfASampledOutSession_exportedAfterItEnded_makesItTheNamedOne() throws {
+        let (sdk, manager) = try startSampledOut(exclude: [.errors])
+        let ended = try identity(of: manager)
+        let error = try errorSpan(in: sdk)
+        sdk.createNewSession()
+
+        export(error, from: sdk)
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), ended)
+    }
+
+    /// A hybrid wrapper decides what goes out: only what its beforeSend hands back counts.
+    func test_aSampledOutSession_whoseEventTheWrapperHandsBack_isNamed_andWhoseEventItDrops_isNot() throws {
+        var handedOver: [[String: Any]] = []
+        let (sdk, manager) = try startSampledOut(exclude: [.errors], beforeSendCallBack: { handedOver = $0 })
+        export(try errorSpan(in: sdk), from: sdk)
+        XCTAssertEqual(handedOver.count, 1)
+        sdk.createNewSession()
+        XCTAssertNil(try sessionContext(in: sdk)[Wire.prevSession], "never handed back")
+        let handedBack = try identity(of: manager)
+        export(try errorSpan(in: sdk), from: sdk)
+        sdk.sendBeforeSendData(handedOver)
+
+        sdk.createNewSession()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), handedBack)
     }
 
     func test_aSessionHeldForAnError_isNamedOnlyOnceItHadOne() throws {
@@ -499,15 +530,23 @@ final class PrevSessionTests: XCTestCase {
     // MARK: - Helpers
 
     private func start(_ options: CoralogixExporterOptions = makeSamplingOptions(sampleRate: 100, exclude: []),
+                       framework: SdkFramework = .swift,
                        beforeSend: (([String: Any]) -> [String: Any]?)? = nil) throws -> (CoralogixRum, SessionManager) {
         let manager = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
         var options = options
         options.beforeSend = beforeSend
-        let sdk = CoralogixRum(options: options, sessionManager: manager)
+        let sdk = CoralogixRum(options: options, sdkFramework: framework, sessionManager: manager)
         try XCTUnwrap(sdk.coralogixExporter).spanUploader = SamplingMockSpanUploader()
         sdk.crashDeliveryStore = .temporary()
         rum = sdk
         return (sdk, manager)
+    }
+
+    private func startSampledOut(exclude: Set<ExcludableInstrumentation>,
+                                 beforeSendCallBack: (([[String: Any]]) -> Void)? = nil) throws -> (CoralogixRum, SessionManager) {
+        var options = makeSamplingOptions(sampleRate: 0, exclude: exclude)
+        options.beforeSendCallBack = beforeSendCallBack
+        return try start(options, framework: beforeSendCallBack == nil ? .swift : .flutter(version: "test"))
     }
 
     private func startHeldForErrors() throws -> (CoralogixRum, SessionManager) {

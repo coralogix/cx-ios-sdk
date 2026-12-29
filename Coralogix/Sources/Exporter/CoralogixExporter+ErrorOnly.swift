@@ -70,7 +70,7 @@ extension CoralogixExporter {
                 live.append(OtelSpan.markingSessionHasError(event))
                 sends = true
             }
-            if sends { getSessionManager().markHeldSessionSent(route.sessionId) }
+            if sends { getSessionManager().markSent(route.sessionId) }
             if let spanId = route.spanId { settled[spanId] = sends }
         }
         forwardErrorOnlyTraces(settled, releasing: released.union(events.compactMap(Self.spanId)))

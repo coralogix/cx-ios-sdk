@@ -320,39 +320,30 @@ public class SessionManager {
     /// the session after it names the one before it instead. Guarded by `sessionLock`.
     private var liveStartedIdle = false
 
-    /// Whether a sampled-out session still sends something: its own init goes out once any event type
-    /// is excluded from sampling. Set at startup; guarded by `sessionLock`.
-    private var sampledOutSessionsSend = false
+    /// Of the sessions not sent as a whole (sampled out, or held until an error): the last one that
+    /// sent an event, and the one that ended having sent none so far, whose event can still be on
+    /// the way. Guarded by `sessionLock`.
+    private var sentSessionId: String?
+    private var unsentEndedSession: PrevSession?
 
-    /// The last session held until an error that sent something, and the one that ended having sent
-    /// nothing so far: its error can still be on the way. Guarded by `sessionLock`.
-    private var sentHeldSessionId: String?
-    private var unsentHeldSession: PrevSession?
-
-    func setSampledOutSessionsSend(_ send: Bool) {
-        sessionLock.lock()
-        defer { sessionLock.unlock() }
-        sampledOutSessionsSend = send
-    }
-
-    /// An event of `sessionId`, a session held until an error, goes out. When that session has just
-    /// ended, it is the previous session after all.
-    func markHeldSessionSent(_ sessionId: String) {
+    /// An event of `sessionId` goes out. When that session has just ended, it is the previous
+    /// session after all.
+    func markSent(_ sessionId: String) {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         if sessionMetadata?.sessionId == sessionId {
-            sentHeldSessionId = sessionId
-        } else if let ended = unsentHeldSession, ended.id == sessionId {
+            sentSessionId = sessionId
+        } else if let ended = unsentEndedSession, ended.id == sessionId {
             prevSession = ended
-            unsentHeldSession = nil
+            unsentEndedSession = nil
             notifyCrashStampLocked()
         }
     }
 
     /// PRECONDITION: caller holds `sessionLock`.
     private func liveSentSomethingLocked() -> Bool {
-        if _isSessionErrorOnly { return sentHeldSessionId == sessionMetadata?.sessionId }
-        return _isSessionSampledIn || sampledOutSessionsSend
+        let isSentAsAWhole = _isSessionSampledIn && !_isSessionErrorOnly
+        return isSentAsAWhole || sentSessionId == sessionMetadata?.sessionId
     }
 
     /// The session a recording was last known for. Kept by id, so a rotation leaves the new session
@@ -691,8 +682,8 @@ public class SessionManager {
     }
     
     /// The live session as the one after it names it, or the one before it when the live one sent
-    /// nothing: it started while the user was away, was sampled out, or was held for an error that
-    /// never came. nil when there is none, or after shutdown.
+    /// nothing that is shown: it started while the user was away, was sampled out, or was held for an
+    /// error that never came. nil when there is none, or after shutdown.
     /// PRECONDITION: caller holds `sessionLock`.
     private func liveAsPrevSessionLocked() -> PrevSession? {
         guard let live = liveIdentityLocked() else { return nil }
@@ -782,8 +773,8 @@ public class SessionManager {
                 self.endedSessions.removeFirst(self.endedSessions.count - Self.endedSessionsKept)
             }
         }
-        let endedUnsent = _isSessionErrorOnly && !liveStartedIdle && !liveSentSomethingLocked()
-        self.unsentHeldSession = endedUnsent ? liveIdentityLocked() : nil
+        let endedUnsent = !liveStartedIdle && !liveSentSomethingLocked()
+        self.unsentEndedSession = endedUnsent ? liveIdentityLocked() : nil
         self.prevSession = liveAsPrevSessionLocked()
         self.liveStartedIdle = isIdle
         self.prevSessionMetadata = self.sessionMetadata
