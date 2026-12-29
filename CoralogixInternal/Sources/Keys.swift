@@ -284,6 +284,7 @@ public enum Keys: String {
     case containsSwiftUIContent
     case maskRects
     case nativeMaskRects
+    case frameOwner
     /// The view id handed to `flutterViewBitmapProvider`. The same string Android passes; the
     /// plugin ignores it on both platforms and routes every capture to Flutter's implicit view.
     case flutterImplicitViewId = "cx_flutter_implicit_view"

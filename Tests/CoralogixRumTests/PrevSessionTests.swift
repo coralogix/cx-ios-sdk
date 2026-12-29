@@ -264,7 +264,24 @@ final class PrevSessionTests: XCTestCase {
         SdkManager.shared.register(sessionReplayInterface: replay)
         sdk.shutdown()
 
+        let (second, manager) = try start()
+
+        XCTAssertEqual(replay.sessionIds.last, try identity(of: manager).id)
+        XCTAssertFalse(second.getPublicKey().isEmpty)
+        XCTAssertEqual(replay.publicKeys.last, second.getPublicKey(), "replay reads the key back when its session changes")
+    }
+
+    /// A stopped instance can still start a session of its own, when the user returns for example.
+    func test_aStoppedInstance_doesNotTakeSessionReplayFromTheNewOne() throws {
+        let savedReplay = SdkManager.shared.getSessionReplay()
+        defer { SdkManager.shared.register(sessionReplayInterface: savedReplay) }
+        let (stopped, stoppedManager) = try start()
+        let replay = MockSessionReplay()
+        SdkManager.shared.register(sessionReplayInterface: replay)
+        stopped.shutdown()
         let (_, manager) = try start()
+
+        stoppedManager.setupSessionMetadata()
 
         XCTAssertEqual(replay.sessionIds.last, try identity(of: manager).id)
     }

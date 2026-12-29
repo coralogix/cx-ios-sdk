@@ -18,11 +18,24 @@ public enum SessionReplayResultCode {
 public class SessionReplayModel {
     internal var urlManager = URLManager()
     private var urlObserver: URLObserver?
-    internal var sessionId: String = ""
+    /// The session frames are captured for now.
+    internal var sessionId: String {
+        get { currentOwner.sessionId }
+        set { ownerLock.lock(); defer { ownerLock.unlock() }; _currentOwner.sessionId = newValue }
+    }
     var captureTimer: Timer?
     var sessionReplayOptions: SessionReplayOptions?
     var isRecording = false
-    private let srNetworkManager: SRNetworkManager?
+
+    /// What a new frame is stamped with. Guarded by `ownerLock`: sessions change off the main thread.
+    private var _currentOwner: FrameOwner
+    private let ownerLock = NSLock()
+    private var currentOwner: FrameOwner {
+        ownerLock.lock()
+        defer { ownerLock.unlock() }
+        return _currentOwner
+    }
+    private let makeNetworkManager: () -> SRNetworkManager?
 
     private let screenshotDataQueue = DispatchQueue(label: "com.coralogix.sessionReplay.screenshotDataQueue")
     private var _previousFingerprint: FrameFingerprint? = nil
@@ -111,12 +124,17 @@ public class SessionReplayModel {
     }
 
     init(sessionReplayOptions: SessionReplayOptions? = nil,
-         networkManager: SRNetworkManager? = SRNetworkManager()) {
+         makeNetworkManager: @escaping () -> SRNetworkManager? = { SRNetworkManager() }) {
         self.sessionReplayOptions = sessionReplayOptions
-        self.srNetworkManager = networkManager
+        self.makeNetworkManager = makeNetworkManager
+        self._currentOwner = FrameOwner(sessionId: "", network: makeNetworkManager())
         self.urlObserver = URLObserver(urlManager: self.urlManager,
                                        sessionReplayOptions: sessionReplayOptions)
         _ = self.createSessionReplayFolder()
+    }
+
+    convenience init(sessionReplayOptions: SessionReplayOptions? = nil, networkManager: SRNetworkManager?) {
+        self.init(sessionReplayOptions: sessionReplayOptions, makeNetworkManager: { networkManager })
     }
 
     deinit {
@@ -240,7 +258,8 @@ public class SessionReplayModel {
     /// for that index, and that is what this answers.
     internal func captureImage(properties: [String: Any]? = nil,
                                completion: CaptureEventCompletion? = nil) -> Result<Void, CaptureEventError> {
-        guard !sessionId.isEmpty else {
+        let owner = currentOwner
+        guard !owner.sessionId.isEmpty else {
             // startRecording fires the first periodic capture before update(sessionId:) may have
             // landed, so this is a routine early-session exit — and it burned a slot every time.
             Log.e("[SessionReplayModel] Invalid sessionId")
@@ -249,7 +268,10 @@ public class SessionReplayModel {
             return .failure(.invalidSessionId)
         }
 
-        guard let screenshotData = properties?[Keys.screenshotData.rawValue] as? Data else {
+        var properties = properties ?? [:]
+        properties[Keys.frameOwner.rawValue] = owner
+
+        guard let screenshotData = properties[Keys.screenshotData.rawValue] as? Data else {
             return self.captureAutomatic(properties: properties, completion: completion)
         }
 
@@ -659,7 +681,12 @@ public class SessionReplayModel {
 
     internal func updateSessionId(with sessionId: String) {
         if sessionId != self.sessionId {
-            self.sessionId = sessionId
+            // Built anew for each session: it holds the session's start, and after a new init the
+            // server and the key can be others too.
+            let owner = FrameOwner(sessionId: sessionId, network: makeNetworkManager())
+            ownerLock.lock()
+            _currentOwner = owner
+            ownerLock.unlock()
             releaseFingerprintBaseline()
             flutterFrameQueue.sync {
                 _latestAcceptedFlutterFrameId = 0
@@ -810,10 +837,10 @@ public class SessionReplayModel {
                                     point: point,
                                     containsSwiftUIContent: containsSwiftUIContent,
                                     maskRects: maskRects,
+                                    owner: properties?[Keys.frameOwner.rawValue] as? FrameOwner,
                                     completion: completion)
 
             self.urlManager.addURL(urlEntry: urlEntry)
-            self.updateSessionId(with: self.sessionId)
         }
     }
 
@@ -856,13 +883,14 @@ public class SessionReplayModel {
         data: Data,
         urlEntry: URLEntry?) -> SessionReplayResultCode {
             if let compressedChunks = data.gzipCompressed(), compressedChunks.count > 0 {
-                let sessionId = self.sessionId.lowercased()
+                let owner = urlEntry?.owner ?? currentOwner
+                let sessionId = owner.sessionId.lowercased()
                 for (index, chunk) in compressedChunks.enumerated() {
                     let subIndex = calculateSubIndex(chunkCount: compressedChunks.count, currentIndex: index)
-                    self.srNetworkManager?.send(chunk,
-                                                urlEntry: urlEntry,
-                                                sessionId: sessionId,
-                                                subIndex: subIndex) { result in
+                    owner.network?.send(chunk,
+                                        urlEntry: urlEntry,
+                                        sessionId: sessionId,
+                                        subIndex: subIndex) { result in
                         if result == .success {
                             if let sdkManager = SdkManager.shared.getCoralogixSdk() {
                                 sdkManager.sessionWasRecorded(sessionId)

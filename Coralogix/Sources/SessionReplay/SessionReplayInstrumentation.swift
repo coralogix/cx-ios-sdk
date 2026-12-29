@@ -63,9 +63,12 @@ extension CoralogixRum: CoralogixInterface {
             }
             sessionReplay.update(sessionId: sessionId)
         }
+    }
 
-        // Session replay outlives a shutdown. No rotation starts this instance's first session, so
-        // without this it would go on recording into the session of the one before.
+    /// Session replay outlives a shutdown. No rotation starts this instance's first session, so
+    /// without this it would go on recording into the session of the one before. Needs the options:
+    /// replay reads the server and the key back when its session changes.
+    func moveSessionReplayToFirstSession() {
         if let sessionReplay = SdkManager.shared.getSessionReplay(), let sessionId = self.sessionManager?.currentSessionId {
             sessionReplay.update(sessionId: sessionId)
         }

@@ -15,7 +15,7 @@ omitted; the focus here is user-facing behavior changes.
 
 ### Fixed
 - A session replay upload that finishes after its session ended no longer marks the next session as recorded.
-- Session replay keeps recording into the right session when the SDK is shut down and initialized again.
+- Session replay sends every frame with the session it was captured in, and uses the new options when the SDK is shut down and initialized again.
 
 ## [2.28.1] - 2026-12-28
 
