@@ -966,6 +966,8 @@ PinKeypad()
     .replayBlocked()
 ```
 
+In SwiftUI, `.cxMask()` on the content of a navigation screen doesn't hide the screen's title. To hide the title too, put `.cxMask()` on the whole `NavigationStack`.
+
 To hide only the images of an area, set `replayImagePrivacy = .maskAll` on the view in UIKit, or add `.replayImagePrivacy(.maskAll)` in SwiftUI. To hide only its text, use `replayMasked = true` or `.replayMasked()`.
 
 #### Step 4: Replace removed calls
