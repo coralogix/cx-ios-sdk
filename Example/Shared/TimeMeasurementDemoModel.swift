@@ -15,7 +15,6 @@
 import Foundation
 import Combine
 import Coralogix
-import CoralogixInternal
 
 struct CapturedTimeMeasurement: Identifiable {
     let id = UUID()
@@ -100,7 +99,7 @@ final class TimeMeasurementDemoModel: ObservableObject {
                     .flatMap { $0.scopeSpans }
                     .flatMap { $0.spans }
                     .compactMap { span -> CapturedTimeMeasurement? in
-                        guard span.eventType == CoralogixEventType.customMeasurement.rawValue else { return nil }
+                        guard span.eventType == "custom-measurement" else { return nil }
                         return CapturedTimeMeasurement(
                             name: Self.stringAttribute(span, "name") ?? "(unknown)",
                             durationMs: Self.doubleAttribute(span, "value"),

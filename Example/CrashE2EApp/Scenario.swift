@@ -36,8 +36,6 @@ struct Scenario: Codable {
     /// marked item in the crash's place.
     var hybridDropCrashes: Bool = false
     var globalSpan: Bool = false
-    /// Session replay is set up with the SDK and records from the first screen.
-    var sessionReplay: Bool = false
     /// Applied to the SDK's files before init: `reset`, `setFailedUploads:<n>`,
     /// `ageCrashesBySeconds:<s>`, `seedLegacyHybridStore`, `lockCrashCopies`, `unlockCrashCopies`.
     var hooks: [String] = []
@@ -92,7 +90,6 @@ struct Scenario: Codable {
         hybridEdit = try c.decodeIfPresent(Bool.self, forKey: .hybridEdit) ?? hybridEdit
         hybridDropCrashes = try c.decodeIfPresent(Bool.self, forKey: .hybridDropCrashes) ?? hybridDropCrashes
         globalSpan = try c.decodeIfPresent(Bool.self, forKey: .globalSpan) ?? globalSpan
-        sessionReplay = try c.decodeIfPresent(Bool.self, forKey: .sessionReplay) ?? sessionReplay
         hooks = try c.decodeIfPresent([String].self, forKey: .hooks) ?? hooks
     }
 }

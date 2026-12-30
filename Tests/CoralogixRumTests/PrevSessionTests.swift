@@ -8,11 +8,10 @@
 
 import XCTest
 import CrashReporter
-import CoralogixInternal
 #if canImport(CoralogixBootstrap)
 import CoralogixBootstrap
 #endif
-@testable import Coralogix
+@_spi(RumBus) @testable import Coralogix
 
 final class PrevSessionTests: XCTestCase {
     /// Spelled out: the backend and the session page read these exact names.
@@ -34,12 +33,15 @@ final class PrevSessionTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+        CoralogixRum.isInitialized = false
         savedCrashSession = CRXCrashContext.sections[Keys.crashContextSession.rawValue] as? [String: Any]
     }
 
     override func tearDown() {
         rum?.shutdown()
         rum = nil
+        CoralogixRum.drainBus()
+        CoralogixRum.isInitialized = false
         CoralogixRum.mobileSDK = MobileSDK()
         CRXCrashContext.setSection(Keys.crashContextSession.rawValue, value: savedCrashSession)
         super.tearDown()
@@ -120,10 +122,10 @@ final class PrevSessionTests: XCTestCase {
 
     // MARK: - Sessions that started while the user was away
 
-    /// Events are dropped while the user is away, so a session that starts then is never seen.
-    func test_aSessionStartedWhileIdle_isPassedOver_whenTheUserReturns() throws {
+    /// Nothing was sent in it, so a link to it would open an empty page.
+    func test_aSessionStartedWhileAway_withNoEvent_isPassedOver_whenTheUserReturns() throws {
         let (sdk, manager) = try start()
-        manager.hasRecording = true
+        record(manager)
         let seen = try passAnHourAway(manager)
         let unseen = try identity(of: manager)
         XCTAssertNotEqual(unseen.id, seen.id, "the hour limit must have started a session")
@@ -136,7 +138,75 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertEqual(try prevSession(in: session)[Wire.hasRecording] as? Bool, true)
     }
 
-    func test_severalSessionsStartedWhileIdle_areAllPassedOver() throws {
+    /// What it sent is shown, so passing over it would lose it from the chain.
+    func test_aSessionStartedWhileAway_thatSentAnEvent_isNamed_andNamesTheOneTheUserLeft() throws {
+        let (sdk, manager) = try start()
+        let left = try passAnHourAway(manager)
+        let away = try identity(of: manager)
+        let event = try spanData(in: sdk)
+        XCTAssertEqual(try prevIdentity(in: sessionContext(of: event, in: sdk)), left)
+        export(event, from: sdk)
+
+        manager.updateActivityTime()
+
+        let session = try sessionContext(in: sdk)
+        XCTAssertNotEqual(session[Wire.sessionId] as? String, away.id, "the return must have started a session")
+        XCTAssertEqual(try prevIdentity(in: session), away)
+    }
+
+    func test_aSessionStartedWhileAway_whoseEventBeforeSendDropped_isPassedOver() throws {
+        let (sdk, manager) = try start(beforeSend: { cxRum in
+            (cxRum[Keys.eventContext.rawValue] as? [String: Any])?[Keys.type.rawValue] as? String == CoralogixEventType.error.rawValue ? nil : cxRum
+        })
+        let left = try passAnHourAway(manager)
+        export(try errorSpan(in: sdk), from: sdk)
+
+        manager.updateActivityTime()
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), left)
+    }
+
+    /// Its event can still wait in the batch when the user returns.
+    func test_anEventOfASessionStartedWhileAway_exportedAfterTheReturn_makesItTheNamedOne() throws {
+        let (sdk, manager) = try start()
+        try passAnHourAway(manager)
+        let away = try identity(of: manager)
+        let event = try spanData(in: sdk)
+        manager.updateActivityTime()
+
+        export(event, from: sdk)
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), away)
+    }
+
+    /// Two sessions sent nothing when they ended, and the event of the first one still goes out.
+    func test_anEventExportedAfterAnotherSessionThatSentNothing_makesItsSessionTheNamedOne() throws {
+        let (sdk, manager) = try start()
+        try passAnHourAway(manager)
+        let event = try spanData(in: sdk)
+        let away = try passAnHourAway(manager)
+        manager.updateActivityTime()
+
+        export(event, from: sdk)
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), away)
+    }
+
+    /// The session the user left is two back by then, and still the one that is named.
+    func test_aRecordingOfTheSessionTheUserLeft_reportedAfterTheReturn_stillCounts() throws {
+        let (sdk, manager) = try start()
+        let left = try passAnHourAway(manager)
+        manager.updateActivityTime()
+
+        replayRecorded(left.id)
+
+        let session = try sessionContext(in: sdk)
+        XCTAssertEqual(try prevIdentity(in: session), left)
+        XCTAssertEqual(try prevSession(in: session)[Wire.hasRecording] as? Bool, true)
+        XCTAssertEqual(session[Wire.hasRecording] as? Bool, false, "nothing of the live session was recorded")
+    }
+
+    func test_severalSessionsStartedWhileAway_withNoEvent_areAllPassedOver() throws {
         let (sdk, manager) = try start()
         let seen = try passAnHourAway(manager)
         try passAnHourAway(manager)
@@ -162,7 +232,9 @@ final class PrevSessionTests: XCTestCase {
     /// Returns the session that ended.
     @discardableResult
     private func passAnHourAway(_ manager: SessionManager) throws -> Identity {
-        manager.lastActivity = Date().addingTimeInterval(-(2 * 60 * 60))
+        let twoHoursAgo = Date().addingTimeInterval(-(2 * 60 * 60))
+        manager.lastActivity = twoHoursAgo
+        manager.userLastSeen = twoHoursAgo
         let ended = try expireLiveSession(of: manager)
         XCTAssertNotEqual(manager.getSessionMetadata()?.sessionId, ended.id)
         return ended
@@ -172,7 +244,7 @@ final class PrevSessionTests: XCTestCase {
 
     func test_aRecordedSession_isMarkedRecorded_inTheNextOne() throws {
         let (sdk, manager) = try start()
-        manager.hasRecording = true
+        record(manager)
 
         sdk.createNewSession()
 
@@ -187,7 +259,7 @@ final class PrevSessionTests: XCTestCase {
         let (sdk, manager) = try start()
 
         sdk.createNewSession()
-        manager.hasRecording = true
+        record(manager)
 
         let prev = try prevSession(in: sessionContext(in: sdk))
         XCTAssertEqual(prev[Wire.hasRecording] as? Bool, false, "the live session's recording is not the ended one's")
@@ -195,13 +267,13 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertEqual(Set(prev.keys), [Wire.sessionId, Wire.creationDate, Wire.hasRecording, Wire.hasScreenshot])
     }
 
-    /// The first upload of a session can end after the session did.
-    func test_anUploadThatEndsAfterTheRotation_marksTheSessionItRecorded_notTheLiveOne() throws {
+    /// Session replay can report a recording after its session ended.
+    func test_aRecordingReportedAfterTheRotation_marksTheSessionItRecorded_notTheLiveOne() throws {
         let (sdk, manager) = try start()
         let recorded = try identity(of: manager)
         sdk.createNewSession()
 
-        sdk.sessionWasRecorded(recorded.id)
+        replayRecorded(recorded.id)
 
         let session = try sessionContext(in: sdk)
         XCTAssertEqual(try prevIdentity(in: session), recorded)
@@ -304,41 +376,10 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertEqual(manager.lastPublishedCrashStamp?.prevSession?.id, ended.id, "a crash of this session names it too")
     }
 
-    /// Session replay outlives a shutdown, so a new init has to tell it which session it records now.
-    func test_initAfterShutdown_movesSessionReplayToTheNewSession() throws {
-        let savedReplay = SdkManager.shared.getSessionReplay()
-        defer { SdkManager.shared.register(sessionReplayInterface: savedReplay) }
-        let (sdk, _) = try start()
-        let replay = MockSessionReplay()
-        SdkManager.shared.register(sessionReplayInterface: replay)
-        sdk.shutdown()
-
-        let (second, manager) = try start()
-
-        XCTAssertEqual(replay.sessionIds.last, try identity(of: manager).id)
-        XCTAssertFalse(second.getPublicKey().isEmpty)
-        XCTAssertEqual(replay.publicKeys.last, second.getPublicKey(), "replay reads the key back when its session changes")
-    }
-
-    /// A stopped instance can still start a session of its own, when the user returns for example.
-    func test_aStoppedInstance_doesNotTakeSessionReplayFromTheNewOne() throws {
-        let savedReplay = SdkManager.shared.getSessionReplay()
-        defer { SdkManager.shared.register(sessionReplayInterface: savedReplay) }
-        let (stopped, stoppedManager) = try start()
-        let replay = MockSessionReplay()
-        SdkManager.shared.register(sessionReplayInterface: replay)
-        stopped.shutdown()
-        let (_, manager) = try start()
-
-        stoppedManager.setupSessionMetadata()
-
-        XCTAssertEqual(replay.sessionIds.last, try identity(of: manager).id)
-    }
-
-    func test_anUploadOfTheLiveSession_marksIt() throws {
+    func test_aRecordingOfTheLiveSession_marksIt() throws {
         let (sdk, manager) = try start()
 
-        sdk.sessionWasRecorded(try identity(of: manager).id)
+        replayRecorded(try identity(of: manager).id)
 
         XCTAssertEqual(try sessionContext(in: sdk)[Wire.hasRecording] as? Bool, true)
     }
@@ -346,7 +387,7 @@ final class PrevSessionTests: XCTestCase {
     /// A second rotation before the first one's callbacks ran must not hand A's recording to B.
     func test_aRotationInsideARotationsCallback_doesNotInheritTheRecording() throws {
         let manager = SessionManager(snapshotStore: SessionSnapshotStore.temporary())
-        manager.hasRecording = true
+        record(manager)
         var rotatedAgain = false
         manager.sessionEndedCallback = {
             guard !rotatedAgain else { return }
@@ -377,7 +418,7 @@ final class PrevSessionTests: XCTestCase {
     func test_aRequestReportedInAnEndedSession_carriesThatSessionsPrevSession() throws {
         let (sdk, manager) = try start()
         let first = try identity(of: manager)
-        manager.hasRecording = true
+        record(manager)
         sdk.createNewSession()
         let startSession = try identity(of: manager)
         sdk.createNewSession()
@@ -419,7 +460,7 @@ final class PrevSessionTests: XCTestCase {
     func test_aCrashRecoveredOnTheNextLaunch_carriesTheCrashedSessionsPrevSession() throws {
         let (sdk, manager) = try start()
         let before = try identity(of: manager)
-        manager.hasRecording = true
+        record(manager)
         sdk.createNewSession()
         let crashed = try identity(of: manager)
         let crash = CrashReportMapper.map(PLCrashReportReader(report: try CrashContextTests.liveReport()))
@@ -556,6 +597,17 @@ final class PrevSessionTests: XCTestCase {
             ErrorOnlyBuffer.testDirectory = nil
         }
         return try start(makeErrorOnlyOptions(sampleRate: 0, alwaysTrack: true))
+    }
+
+    /// Session replay reports, over the bus, that it recorded `sessionId`.
+    private func replayRecorded(_ sessionId: String) {
+        CoralogixRum.publish(.recordingStarted(sessionId: sessionId))
+        CoralogixRum.drainBus()
+    }
+
+    /// The live session was recorded.
+    private func record(_ manager: SessionManager) {
+        if let id = manager.currentSessionId { manager.markRecorded(id) }
     }
 
     private func errorSpan(in sdk: CoralogixRum) throws -> SpanData {

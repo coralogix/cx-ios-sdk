@@ -8,7 +8,6 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-@available(iOS 13, tvOS 13, *)
 public struct CXViewModifier: SwiftUI.ViewModifier {
     let name: String
     
@@ -35,14 +34,40 @@ public struct CxMaskView: UIViewRepresentable {
     public func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
-@available(iOS 13, tvOS 13, *)
+/// Where the content of a `.cxMask()` starts and ends. The mask is a sibling of the content it covers, so session replay
+/// needs both ends to tell which content is masked when some of it is drawn outside the mask's frame.
+/// Only the end carries `cxMask`, so tap redaction sees one mask, as before.
+final class CxMaskBoundView: UIView {
+    /// True at the start, false at the end. Session replay reads it by name: the mask tag (`RumBus.maskTag`) + "Start".
+    @objc let cxMaskStart: Bool
+
+    init(start: Bool) {
+        cxMaskStart = start
+        super.init(frame: .zero)
+        cxMask = !start
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+struct CxMaskBound: UIViewRepresentable {
+    let start: Bool
+
+    func makeUIView(context: Context) -> CxMaskBoundView { CxMaskBoundView(start: start) }
+
+    func updateUIView(_ uiView: CxMaskBoundView, context: Context) {}
+}
+
 public extension SwiftUI.View {
     func trackCXView(name: String) -> some View {
         return modifier(CXViewModifier(name: name))
     }
     
     func cxMask() -> some View {
-        self.overlay(CxMaskView().allowsHitTesting(false))
+        self.background(CxMaskBound(start: true).allowsHitTesting(false))
+            .overlay(CxMaskBound(start: false).allowsHitTesting(false))
     }
 }
 

@@ -10,7 +10,6 @@ import SwiftUI
 import Combine
 @testable import Coralogix
 
-@available(iOS 13, tvOS 13, *)
 final class ViewModifierTests: XCTestCase {
     
     var hostingController: UIHostingController<AnyView>!

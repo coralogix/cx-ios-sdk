@@ -8,7 +8,6 @@
 
 import XCTest
 import CrashReporter
-import CoralogixInternal
 #if canImport(CoralogixBootstrap)
 import CoralogixBootstrap
 #endif
@@ -158,8 +157,8 @@ final class LiveSessionRecordTests: XCTestCase {
         let (_, manager, exporter) = try start()
         exporter.set(cxView: CXView(state: .notifyOnAppear, name: "Checkout"))
         manager.incrementClickCounter()
-        manager.hasRecording = true
         let before = try XCTUnwrap(manager.currentSessionId)
+        manager.markRecorded(before)
 
         manager.setupSessionMetadata()
 

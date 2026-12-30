@@ -1,5 +1,4 @@
 import Foundation
-@_exported import CoralogixInternal
 
 #if canImport(UIKit)
 import UIKit
@@ -67,7 +66,26 @@ public class CoralogixRum {
     }
     
     static var isInitialized = false
+    /// Set when this init was ignored because another instance was live. Its calls go to the live SDK.
+    private var isInert = false
+    /// An init is between its claim and the end of startup. Guarded by `liveInstanceLock`.
+    private static var initClaimed = false
     static var mobileSDK: MobileSDK = MobileSDK()
+
+    /// The most recently initialized instance, the only one that publishes to the RUM bus. Held strongly:
+    /// RUM keeps itself alive until `shutdown()`, whether or not the app keeps the object.
+    internal static var liveInstance: CoralogixRum?
+    internal static let liveInstanceLock = NSLock()
+
+    /// The live SDK an ignored init's handle acts on, as Android's singleton handle does; nil for any other instance.
+    private var forwardee: CoralogixRum? {
+        guard isInert else { return nil }
+        Self.liveInstanceLock.lock()
+        defer { Self.liveInstanceLock.unlock() }
+        return Self.liveInstance
+    }
+    /// Serialises init and shutdown like Android's synchronized initialize/shutdown; recursive so a re-entrant call cannot deadlock.
+    private static let lifecycleLock = NSRecursiveLock()
 
     /// CX-35956: `getCustomTracer()` may succeed only once per SDK lifecycle (`shutdown()` clears).
     private static var customTracerIssued = false
@@ -100,11 +118,28 @@ public class CoralogixRum {
     public init(
         options: CoralogixExporterOptions,
         sdkFramework: SdkFramework = .swift,
-        sessionManager: SessionManager? = SessionManager.forLaunch()
+        sessionManager: @autoclosure () -> SessionManager? = SessionManager.forLaunch()
     ){
+        CoralogixRum.lifecycleLock.lock(); defer { CoralogixRum.lifecycleLock.unlock() }
+        // One SDK per process: check-and-claim in one hold so racing inits cannot both start.
+        CoralogixRum.liveInstanceLock.lock()
+        let busy = CoralogixRum.initClaimed || (CoralogixRum.isInitialized && CoralogixRum.liveInstance != nil)
+        if !busy { CoralogixRum.initClaimed = true }
+        CoralogixRum.liveInstanceLock.unlock()
+        guard !busy else {
+            self.isInert = true
+            Log.w("CoralogixRum is already initialized!")
+            return
+        }
+        // Released after attachBus has set liveInstance, or on any early startup return.
+        defer {
+            CoralogixRum.liveInstanceLock.lock()
+            CoralogixRum.initClaimed = false
+            CoralogixRum.liveInstanceLock.unlock()
+        }
         CoralogixRum.mobileSDK = MobileSDK(sdkFramework: sdkFramework)
         Log.isDebug = options.debug
-        self.sessionManager = sessionManager
+        self.sessionManager = sessionManager()
         self.displayCoralogixWord()
         
         // Startup is unconditional, including for a sampled-out session. Network instrumentation
@@ -134,7 +169,6 @@ public class CoralogixRum {
 
         self.setupCoreModules()
         self.setupExporter(sessionManager: sessionManager, options: options)
-        self.moveSessionReplayToFirstSession()
         self.timeMeasurementTracker = TimeMeasurementTracker(sessionManager: sessionManager)
 
         // Seed the exporter and install the reroll hooks immediately after the exporter
@@ -184,6 +218,7 @@ public class CoralogixRum {
         self.emitStartupInitSpan()
 
         CoralogixRum.isInitialized = true
+        self.attachBus(to: sessionManager)
 
         // Must run after isInitialized flips: SpanUploader rejects uploads and
         // flush() no-ops before that, so crash recovery could never be confirmed.
@@ -205,8 +240,8 @@ public class CoralogixRum {
                 // The rotation that queued this can be followed by `shutdown()` before it runs, and
                 // reinstalling then would undo the teardown. A rotation that happens *after* shutdown
                 // never reaches here at all, because shutdown clears the callback.
-                guard CoralogixRum.isInitialized else { return }
-                self?.topUpInstrumentations(using: options, sampledIn: sampledIn)
+                guard let self, self.isInitialized else { return }
+                self.topUpInstrumentations(using: options, sampledIn: sampledIn)
             }
             return
         }
@@ -262,7 +297,7 @@ public class CoralogixRum {
     /// Most instrumentations follow the plain rule on `CoralogixExporterOptions`. Two cannot, because
     /// they are installed for reasons the caller's on/off switch does not describe:
     ///
-    /// - `.userActions` also drives session replay in hybrid, so the touch swizzles go in regardless
+    /// - `.userActions` also feeds touches to hybrid wrappers, so the touch swizzles go in regardless
     ///   of the option and of sampling. Whether a tap becomes a span is decided separately by
     ///   `Helper.shouldEmitUserActionSpan` and the exporter's sampling filter.
     /// - `.network` also injects the `traceparent` header, so it goes in when either the events will
@@ -301,7 +336,8 @@ public class CoralogixRum {
         let spanProcessor = BatchSpanProcessor(
             spanExporter: exporter,
             scheduleDelay: Double(Global.BatchSpan.scheduleDelay.rawValue),
-            maxExportBatchSize: Global.BatchSpan.maxExportBatchSize.rawValue
+            maxExportBatchSize: Global.BatchSpan.maxExportBatchSize.rawValue,
+            scheduledExportCallback: { [weak self] in self?.publishToBus(.flushing(fatal: false)) }
         )
         
         // Installed directly, not wrapped in `parentBased`: a parent-based sampler would inherit the
@@ -334,7 +370,6 @@ public class CoralogixRum {
     }
     
     private func setupCoreModules() {
-        self.initializeSessionReplay()
         self.initializeNavigationInstrumentation()
         // Tracking the app's state and the pre-suspension flush are not telemetry, so they do not
         // follow the sampling roll — see initializeAppStateObservers.
@@ -361,12 +396,14 @@ public class CoralogixRum {
     // MARK: - Public API
     
     public var labels: [String: Any]? {
-        guard CoralogixRum.isInitialized else { return nil }
+        if let live = forwardee { return live.labels }
+        guard self.isInitialized else { return nil }
         return self.options?.labels
     }
     
     public var userContext: UserContext? {
-        guard CoralogixRum.isInitialized else { return nil }
+        if let live = forwardee { return live.userContext }
+        guard self.isInitialized else { return nil }
         return self.options?.userContext
     }
 
@@ -385,7 +422,8 @@ public class CoralogixRum {
     ///
     /// - Parameter userContext: The new user context to associate with telemetry, or `nil` to clear it.
     public func setUserContext(userContext: UserContext?) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.setUserContext(userContext: userContext) }
+        guard self.isInitialized else { return }
         // Store the context before arming the snapshot trigger: if a span races in
         // between, the worst case is one non-snapshot event with the new user data —
         // the reverse order could promote a snapshot still carrying the old user.
@@ -399,33 +437,38 @@ public class CoralogixRum {
     }
     
     public func set(labels: [String: Any]) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.set(labels: labels) }
+        guard self.isInitialized else { return }
         self.coralogixExporter?.update(labels: labels)
     }
     
     public func reportError(exception: NSException,
                             data: [String: Any]? = nil,
                             labels: [String: Any]? = nil) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.reportError(exception: exception, data: data, labels: labels) }
+        guard self.isInitialized else { return }
         self.reportErrorWith(exception: exception, data: data, labels: labels)
     }
 
     public func reportError(error: NSError,
                             data: [String: Any]? = nil,
                             labels: [String: Any]? = nil) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.reportError(error: error, data: data, labels: labels) }
+        guard self.isInitialized else { return }
         self.reportErrorWith(error: error, data: data, labels: labels)
     }
 
     public func reportError(error: Error,
                             data: [String: Any]? = nil,
                             labels: [String: Any]? = nil) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.reportError(error: error, data: data, labels: labels) }
+        guard self.isInitialized else { return }
         self.reportErrorWith(error: error, data: data, labels: labels)
     }
 
     public func reportError(message: String, data: [String: Any]? = nil, labels: [String: Any]? = nil) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.reportError(message: message, data: data, labels: labels) }
+        guard self.isInitialized else { return }
         self.reportErrorWith(message: message, data: data, labels: labels)
     }
     
@@ -439,7 +482,12 @@ public class CoralogixRum {
                             customAttributes: [String: Any]? = nil,
                             labels: [String: Any]? = nil,
                             source: String? = nil) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee {
+            return live.reportError(message: message, stackTrace: stackTrace, errorType: errorType, isCrash: isCrash,
+                                    arch: arch, buildId: buildId, stackTraceType: stackTraceType,
+                                    customAttributes: customAttributes, labels: labels, source: source)
+        }
+        guard self.isInitialized else { return }
         self.reportErrorWith(message: message,
                              stackTrace: stackTrace,
                              errorType: errorType,
@@ -476,7 +524,12 @@ public class CoralogixRum {
                             labels: [String: Any]? = nil,
                             isCrash: Bool = false,
                             source: String? = nil) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee {
+            return live.reportError(message: message, obfuscatedStackTrace: obfuscatedStackTrace, arch: arch,
+                                    buildId: buildId, stackTraceType: stackTraceType,
+                                    customAttributes: customAttributes, labels: labels, isCrash: isCrash, source: source)
+        }
+        guard self.isInitialized else { return }
         self.reportErrorWith(message: message,
                              obfuscatedStackTrace: obfuscatedStackTrace,
                              arch: arch,
@@ -489,7 +542,8 @@ public class CoralogixRum {
     }
     
     public func reportMobileVitalsMeasurement(type: String, metrics: [HybridMetric]) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.reportMobileVitalsMeasurement(type: type, metrics: metrics) }
+        guard self.isInitialized else { return }
         if (CoralogixRum.mobileSDK.sdkFramework.isNative) { return }
 
         var vitalArray = [[String: Any]]()
@@ -512,7 +566,8 @@ public class CoralogixRum {
     }
 
     public func reportMobileVitalsMeasurement(type: String, value: Double, units: String) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.reportMobileVitalsMeasurement(type: type, value: value, units: units) }
+        guard self.isInitialized else { return }
         if (CoralogixRum.mobileSDK.sdkFramework.isNative) { return }
 
         let payload: [String: Any] = [
@@ -527,7 +582,8 @@ public class CoralogixRum {
     }
     
     public func setView(name: String) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.setView(name: name) }
+        guard self.isInitialized else { return }
         let cxView = CXView(state: .notifyOnAppear, name: name)
         self.trackNavigation(for: cxView)
     }
@@ -536,7 +592,8 @@ public class CoralogixRum {
                     message: String,
                     data: [String: Any]? = nil,
                     labels: [String: Any]? = nil) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.log(severity: severity, message: message, data: data, labels: labels) }
+        guard self.isInitialized else { return }
         self.logWith(severity: severity, message: message, data: data, labels: labels)
     }
     
@@ -546,7 +603,23 @@ public class CoralogixRum {
     /// flush attempt (successful or not) finishes. Called automatically when a crash
     /// is reported; hybrid bridges call it before a fatal error terminates the process.
     public func flush(completion: (() -> Void)? = nil) {
-        guard CoralogixRum.isInitialized, let tracerProviderSdk = self.tracerProviderSdk else {
+        if let live = forwardee { return live.flush(completion: completion) }
+        self.flushSpans(completion: completion)
+    }
+
+    /// Every RUM flush (the app's, background, crash) tells replay to flush too.
+    internal func flushSpans(completion: (() -> Void)? = nil) {
+        self.flushSpans(announcing: .flushing(fatal: false), completion: completion)
+    }
+
+    /// The flush of a live hybrid crash report: the process may die right after, so replay is told it is fatal.
+    internal func flushCrashSpans() {
+        self.flushSpans(announcing: .flushing(fatal: true), completion: nil)
+    }
+
+    private func flushSpans(announcing message: RumToReplay, completion: (() -> Void)?) {
+        self.publishToBus(message)
+        guard self.isInitialized, let tracerProviderSdk = self.tracerProviderSdk else {
             completion?()
             return
         }
@@ -582,12 +655,28 @@ public class CoralogixRum {
     private let shutdownLock = NSLock()
     private var hasShutDown = false
 
+    private var isShutDown: Bool {
+        shutdownLock.lock()
+        defer { shutdownLock.unlock() }
+        return hasShutDown
+    }
+
     public func shutdown() {
+        if isInert { forwardee?.shutdown(); return }
+        guard self.tearDown() else { return }
+        // Outside the lifecycle lock: an init on another thread, main included, must not wait out this bound.
+        stopTracerProvider()
+    }
+
+    /// Everything shutdown does but wait for pending sends, serialised with init. false when already shut down.
+    private func tearDown() -> Bool {
+        CoralogixRum.lifecycleLock.lock(); defer { CoralogixRum.lifecycleLock.unlock() }
         shutdownLock.lock()
         let alreadyShutDown = hasShutDown
         hasShutDown = true
         shutdownLock.unlock()
-        guard !alreadyShutDown else { return }
+        guard !alreadyShutDown else { return false }
+        self.shutDownBus()
         // Before the batch processor is stopped: a stop that outlasts its bound, or a later init
         // reopening the process-wide gate, must not let this instance's exporter send anything.
         self.coralogixExporter?.retire()
@@ -600,10 +689,8 @@ public class CoralogixRum {
         self.initSpanState = .retired
         self.initSpanLock.unlock()
         self.crashDeliveryScheduler.stop()
-        stopTracerProvider()
         self.removeNotification()
         self.coralogixExporter?.getAppStateManager().forget()
-        self.coralogixExporter?.shutdown(explicitTimeout: nil)
         self.metricsManager.removeObservers()
         self.timeMeasurementTracker?.teardown()
         self.timeMeasurementTracker = nil
@@ -616,30 +703,43 @@ public class CoralogixRum {
         // make it visible. Re-arming a crash handler after an explicit shutdown is the case that
         // matters: shutdown is what a host calls when consent is withdrawn.
         self.sessionManager?.samplingReevaluationCallback = nil
-        // Session replay stays up and may already record for a new instance.
-        self.sessionManager?.sessionChangedCallback = nil
         self.sessionManager?.detachCrashStampObserver()
+        // Under the lock: it clears the saved session and view number, which a next SDK started
+        // while the batch processor was still stopping would already have written.
+        self.coralogixExporter?.shutdown(explicitTimeout: nil)
+        return true
     }
     
-    public var isInitialized: Bool { return CoralogixRum.isInitialized }
+    /// A shut-down instance stays off, even after another instance inits.
+    public var isInitialized: Bool {
+        if isInert { return forwardee?.isInitialized ?? false }
+        return !isShutDown && CoralogixRum.isInitialized
+    }
     
-    public var getSessionId: String? { return self.sessionManager?.getSessionMetadata()?.sessionId }
+    public var getSessionId: String? {
+        if let live = forwardee { return live.getSessionId }
+        return self.sessionManager?.getSessionMetadata()?.sessionId
+    }
 
     /// Ends the current RUM session and immediately starts a fresh one —
     /// e.g. on user logout — without a full `shutdown()` + `init()`. Behaves
     /// exactly like the automatic idle / max-age rotation: a new session ID is
     /// issued and the per-session state (error/click counters, snapshot
-    /// throttle, Session Replay, view counter) resets. The current view is
+    /// throttle, view counter) resets. The current view is
     /// carried into the new session as view #0, so its events keep their view
     /// context automatically — no follow-up call needed.
     public func createNewSession() {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.createNewSession() }
+        guard self.isInitialized else { return }
         self.sessionManager?.setupSessionMetadata()
     }
     
     public func setApplicationContext(application: String, version: String) {
-        guard CoralogixRum.isInitialized else { return }
-        self.coralogixExporter?.update(application: application, version: version)
+        if let live = forwardee { return live.setApplicationContext(application: application, version: version) }
+        guard self.isInitialized else { return }
+        if self.coralogixExporter?.update(application: application, version: version) == true {
+            self.publishConfigUpdateToBus()
+        }
     }
 
     /// Reports a network request from a hybrid platform (Flutter / React Native).
@@ -670,7 +770,8 @@ public class CoralogixRum {
     /// Sub-millisecond durations are floored to 1 ms by the export pipeline, as for every
     /// other event type.
     public func setNetworkRequestContext(dictionary: [String: Any]) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.setNetworkRequestContext(dictionary: dictionary) }
+        guard self.isInitialized else { return }
         reportHybridNetworkRequest(dictionary)
     }
 
@@ -688,9 +789,10 @@ public class CoralogixRum {
     /// its own default until its initialization completes rather than treat that answer as a decision.
     /// Safe to call from any thread.
     public func networkRequestSampling() -> NetworkRequestSampling {
+        if let live = forwardee { return live.networkRequestSampling() }
         // Reads the session the way a native network span does (`sessionSpanAttributes`), so a rotation
         // that is due happens first and the answer belongs to the session the request starts in.
-        guard CoralogixRum.isInitialized,
+        guard self.isInitialized,
               let options = self.options,
               let live = self.sessionManager?.liveSessionSampling() else {
             return NetworkRequestSampling(isSampled: false, sessionId: nil)
@@ -723,23 +825,26 @@ public class CoralogixRum {
     /// - `attributes` (`[String: Any]`, optional) — custom attributes
     /// - `is_masked` (`Bool`, optional) — authoritative masking verdict from a wrapper that
     ///   owns its own masking (Flutter). When present it overrides the SDK's own resolution
-    ///   of the coordinates against the frame's mask geometry; the outcome is reported as
+    ///   of the coordinates against the deliberate-masking geometry; the outcome is reported as
     ///   `interaction_context.is_masked_element` and drives inner-text redaction.
     ///
     /// May be called from any thread; off-main calls are processed asynchronously on the
     /// main thread, where masking is resolved.
     public func setUserInteraction(_ dictionary: [String: Any]) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.setUserInteraction(dictionary) }
+        guard self.isInitialized else { return }
         reportHybridUserInteraction(dictionary)
     }
     
     public func sendBeforeSendData(_ data: [[String: Any]]) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.sendBeforeSendData(data) }
+        guard self.isInitialized else { return }
         self.coralogixExporter?.sendBeforeSendData(data: data)
     }
     
     public func sendCustomMeasurement(name: String, value: Double) {
-        guard CoralogixRum.isInitialized else { return }
+        if let live = forwardee { return live.sendCustomMeasurement(name: name, value: value) }
+        guard self.isInitialized else { return }
         let span = self.makeSpan(event: .customMeasurement, source: nil, severity: .info)
         span.setAttribute(key: Keys.name.rawValue, value: name)
         span.setAttribute(key: Keys.value.rawValue, value: value)
@@ -765,7 +870,8 @@ public class CoralogixRum {
     ///     labels at `end` (start labels win on key collision); encoded into
     ///     `custom_labels`.
     public func startTimeMeasure(name: String, labels: [String: Any]? = nil) {
-        guard CoralogixRum.isInitialized else {
+        if let live = forwardee { return live.startTimeMeasure(name: name, labels: labels) }
+        guard self.isInitialized else {
             Log.w("CoralogixRum not initialized — startTimeMeasure ignored")
             return
         }
@@ -782,7 +888,8 @@ public class CoralogixRum {
     ///   `endTimeMeasure(name:)`. Leaked starts persist in memory until the
     ///   session goes idle.
     public func endTimeMeasure(name: String) {
-        guard CoralogixRum.isInitialized else {
+        if let live = forwardee { return live.endTimeMeasure(name: name) }
+        guard self.isInitialized else {
             Log.w("CoralogixRum not initialized — endTimeMeasure ignored")
             return
         }
@@ -821,7 +928,8 @@ public class CoralogixRum {
     ///
     /// - Parameter ignoredInstruments: When starting a global span via this tracer, listed instruments do not inherit that global trace (CX-35955); auto spans for those types use `setNoParent()`.
     public func getCustomTracer(ignoredInstruments: Set<CoralogixIgnoredInstrument> = []) -> CoralogixCustomTracer? {
-        guard CoralogixRum.isInitialized else {
+        if let live = forwardee { return live.getCustomTracer(ignoredInstruments: ignoredInstruments) }
+        guard self.isInitialized else {
             Log.w("Coralogix RUM is not initialized — getCustomTracer unavailable")
             return nil
         }

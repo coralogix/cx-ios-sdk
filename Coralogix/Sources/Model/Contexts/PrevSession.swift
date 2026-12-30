@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import CoralogixInternal
 
 /// The session that ended right before another began, as every event of the later one names it
 /// (`session_context.prev_session`).
@@ -14,7 +13,7 @@ struct PrevSession: Codable, Equatable {
     let creationDate: TimeInterval
     let hasRecording: Bool
 
-    /// This session, once a recording of it reached the server.
+    /// This session, once session replay reported a recording of it.
     var recorded: PrevSession {
         PrevSession(id: id, creationDate: creationDate, hasRecording: true)
     }
