@@ -183,9 +183,8 @@ final class PrevSessionTests: XCTestCase {
     func test_anEventExportedAfterAnotherSessionThatSentNothing_makesItsSessionTheNamedOne() throws {
         let (sdk, manager) = try start()
         try passAnHourAway(manager)
-        let away = try identity(of: manager)
         let event = try spanData(in: sdk)
-        try passAnHourAway(manager)
+        let away = try passAnHourAway(manager)
         manager.updateActivityTime()
 
         export(event, from: sdk)
