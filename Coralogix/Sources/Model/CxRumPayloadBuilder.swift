@@ -58,7 +58,6 @@ struct CxRumPayloadBuilder {
         addInteractionContext(to: &result)
         addInternalContext(to: &result)
         addScreenshotContext(to: &result)
-        addPrevSession(to: &result)
         addSnapshotContext(to: &result)
         addMeasurementContext(to: &result)
     }
@@ -76,12 +75,7 @@ struct CxRumPayloadBuilder {
         }
 
         guard let viewManager = self.viewManager else { return }
-        if let sessionContext = rum.sessionContext,
-           sessionContext.isPidEqualToOldPid == true {
-            result[Keys.viewContext.rawValue] = viewManager.getPrevDictionary()
-        } else {
-            result[Keys.viewContext.rawValue] = viewManager.getDictionary()
-        }
+        result[Keys.viewContext.rawValue] = viewManager.getDictionary()
     }
     
     private func addLabels(to result: inout [String: Any]) {
@@ -232,12 +226,6 @@ struct CxRumPayloadBuilder {
     private func addScreenshotContext(to result: inout [String: Any]) {
         if let screenShotContext = rum.screenShotContext, screenShotContext.isValid() {
             result[Keys.screenshotContext.rawValue] = screenShotContext.getDictionary()
-        }
-    }
-    
-    private func addPrevSession(to result: inout [String: Any]) {
-        if let prevSessionContext = rum.prevSessionContext {
-            result[Keys.prevSession.rawValue] = prevSessionContext.getPrevSessionDictionary()
         }
     }
     

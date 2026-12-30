@@ -31,6 +31,15 @@ omitted; the focus here is user-facing behavior changes.
 ### Fixed
 - When two threads crash at almost the same time, the crash is reported with the error and stack trace of the thread that actually crashed, instead of one thread's error on the other's stack. In React Native apps, such a native crash is no longer dropped when it happens alongside a JavaScript fatal error.
 
+## [2.29.0] - 2026-12-28
+
+### Added
+- Every event of a session that follows another one, including a crash reported on the next launch, now carries a read-only `prev_session` that identifies the last session before it that sent data.
+
+### Fixed
+- A session replay upload that finishes after its session ended no longer marks the next session as recorded.
+- Session replay sends every frame with the session it was captured in, and uses the new options when the SDK is shut down and initialized again.
+
 ## [2.28.1] - 2026-12-28
 
 ### Fixed

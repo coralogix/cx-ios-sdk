@@ -11,12 +11,23 @@ import XCTest
 final class CrashAttributionUITests: CrashE2ETestCase {
 
     func testCrashAfterARotation_isSentInTheRotatedSession_onTheScreenItHappenedOn() {
-        crash("exception", before: ["rotate", "error:after the rotation", "view:Second"])
-        let rotated = endpoint.events.first { message($0) == "after the rotation" }.flatMap(session)
-        relaunch()
+        crash("exception", before: ["error:before the rotation", "rotate", "error:after the rotation", "view:Second"])
+        let before = endpoint.events.first { message($0) == "before the rotation" }
+        let after = endpoint.events.first { message($0) == "after the rotation" }
+        relaunch(["actions": ["error:on the relaunch"]])
         let crash = awaitCrashes(1)[0]
+        let rotated = after.flatMap(session)
         XCTAssertNotNil(rotated)
         XCTAssertEqual(session(crash), rotated)
+
+        let first = before.flatMap(session)
+        XCTAssertNotNil(first)
+        XCTAssertNil(before.flatMap(prevSession), "a launch's first session follows none")
+        XCTAssertEqual(after.flatMap(prevSession)?["session_id"] as? String, first)
+        XCTAssertEqual(prevSession(crash)?["session_id"] as? String, first)
+        XCTAssertTrue(waitFor { self.endpoint.events.contains { self.message($0) == "on the relaunch" } })
+        let relaunched = endpoint.events.first { message($0) == "on the relaunch" }
+        XCTAssertNil(relaunched.flatMap(prevSession), "a relaunch's first session follows none")
         XCTAssertEqual(view(crash), "SecondViewController")
     }
 

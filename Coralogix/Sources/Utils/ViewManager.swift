@@ -18,9 +18,8 @@ public class ViewManager {
     // CX-44687: sequence index of the active view within the current session.
     // Starts nil (omitted on events fired before any view appears). The first
     // appearance sets it to 0; subsequent name-differing appearances increment.
-    // Persisted to Keychain so a same-session restore (in-process re-init where
-    // SessionContext rolls back to the previous session via pid match) recovers
-    // the counter rather than starting over.
+    // Persisted to Keychain so an init again in the same process recovers the
+    // counter rather than starting over.
     private var viewNumber: Int?
 
     private let queueKey = DispatchSpecificKey<Void>()

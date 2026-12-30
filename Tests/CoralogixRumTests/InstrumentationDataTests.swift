@@ -511,7 +511,6 @@ final class InstrumentationDataTests: XCTestCase {
             networkRequestContext: NetworkRequestContext(otel: networkSpan),
             versionMetadata: VersionMetadata(appName: appName, appVersion: appVersion),
             sessionContext: SessionContext(otel: sessionSpan, userMetadata: nil, hasRecording: hasRecording),
-            prevSessionContext: nil,
             eventContext: EventContext(otel: eventSpan),
             logContext: LogContext(otel: emptySpan),
             mobileSDK: MobileSDK(sdkFramework: .swift),

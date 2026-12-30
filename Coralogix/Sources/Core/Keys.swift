@@ -51,7 +51,7 @@ public enum Keys: String {
     case hasError
     case prevSessionCreationDate
     case prevSessionId
-    case prevPid
+    case prevSessionHasRecording
     case userAgent = "user_agent"
     case operatingSystem = "os"
     case osVersion
@@ -253,6 +253,7 @@ public enum Keys: String {
     case segmentTimestamp
     case events
     case hasRecording
+    case hasScreenshot
     case screenshotId
     case internalEventName = "internal_event_name"
     case internalEventData = "internal_event_data"

@@ -91,6 +91,9 @@ struct PendingSnapshotTrigger {
 public class SessionManager {
     internal var sessionMetadata: SessionMetadata?
     private var prevSessionMetadata: SessionMetadata?
+    /// The session every event of the live one names as its previous one. Guarded by `sessionLock`.
+    private var prevSession: PrevSession?
+
     /// The last few sessions this process ended, oldest first, each with the stamp its spans last carried.
     /// A hybrid request is reported at completion, so one that started in an ended session is reported in it
     /// from here — even if more than one rotation happened while it was in flight.
@@ -107,7 +110,7 @@ public class SessionManager {
         let creationDate: TimeInterval
         let sampledIn: Bool
         let errorOnly: Bool
-        let prevSession: SessionMetadata?
+        let prevSession: PrevSession?
         /// nil when no view source was wired (`viewProvider`), so the span's own view is left in place.
         let view: (name: String?, number: Int?)?
 
@@ -120,7 +123,7 @@ public class SessionManager {
                 (Keys.spanSessionSampledIn.rawValue, .string(String(sampledIn))),
                 (Keys.spanSessionOnlyWithErrorMode.rawValue, .string(String(errorOnly)))
             ]
-            attributes += SessionManager.prevSessionAttributes(prevSession).map { ($0.key, $0.value.map(AttributeValue.string)) }
+            attributes += PrevSession.spanAttributes(of: prevSession).map { ($0.key, $0.value.map(AttributeValue.string)) }
             if let view {
                 attributes.append((Keys.spanViewName.rawValue, .string(view.name ?? Keys.undefined.rawValue)))
                 attributes.append((Keys.spanViewNumber.rawValue, view.number.map(AttributeValue.int)))
@@ -188,6 +191,7 @@ public class SessionManager {
         let creationDate: TimeInterval
         let sampledIn: Bool
         var errorOnly: Bool = false
+        var prevSession: PrevSession? = nil
     }
 
     /// Told the live session's identity on every rotation and sampling decision, *under*
@@ -264,7 +268,8 @@ public class SessionManager {
         return CrashStamp(sessionId: current.sessionId,
                           creationDate: current.sessionCreationDate,
                           sampledIn: _isSessionSampledIn,
-                          errorOnly: _isSessionErrorOnly)
+                          errorOnly: _isSessionErrorOnly,
+                          prevSession: prevSession)
     }
 
     /// The crash stamp as last published, readable without `sessionLock`. The hang watchdog reads
@@ -330,6 +335,35 @@ public class SessionManager {
 
     /// Tests only: runs inside `markRecorded`'s locked step, between the live-session read and the set.
     internal var afterRecordedSessionRead: (() -> Void)?
+
+    /// Whether the live session started while the user was away. Guarded by `sessionLock`.
+    private var liveStartedWhileAway = false
+
+    /// Of the sessions not sent as a whole (sampled out, held until an error, or started while the user
+    /// was away): the last one that sent an event, and the one that ended having sent none so far,
+    /// whose event can still be on the way. Guarded by `sessionLock`.
+    private var sentSessionId: String?
+    private var unsentEndedSession: PrevSession?
+
+    /// An event of `sessionId` goes out. When that session has just ended, it is the previous
+    /// session after all.
+    func markSent(_ sessionId: String) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if sessionMetadata?.sessionId == sessionId {
+            sentSessionId = sessionId
+        } else if let ended = unsentEndedSession, ended.id == sessionId {
+            prevSession = ended
+            unsentEndedSession = nil
+            notifyCrashStampLocked()
+        }
+    }
+
+    /// PRECONDITION: caller holds `sessionLock`.
+    private func liveSentSomethingLocked() -> Bool {
+        let isSentAsAWhole = _isSessionSampledIn && !_isSessionErrorOnly && !liveStartedWhileAway
+        return isSentAsAWhole || sentSessionId == sessionMetadata?.sessionId
+    }
 
     /// Fired after any session counter changes, outside `countersLock`.
     private var _countersChanged: (() -> Void)?
@@ -558,8 +592,26 @@ public class SessionManager {
         // The session list reads hasRecording off snapshot events only, so the next event is one
         // (a nil throttle promotes it, as on rotation).
         if changed { lastSnapshotEventTime = nil }
+        markEndedRecordedLocked(sessionId)
         sessionLock.unlock()
         if changed { notifyCountersChanged() }
+    }
+
+    /// Replay recorded `sessionId`, which may have ended longer ago than the previous session: a session
+    /// that sent nothing is not named, so the one named can be older.
+    func markEndedRecorded(_ sessionId: String) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        markEndedRecordedLocked(sessionId)
+    }
+
+    /// PRECONDITION: caller holds `sessionLock`.
+    private func markEndedRecordedLocked(_ sessionId: String) {
+        if let ended = unsentEndedSession, ended.id == sessionId { unsentEndedSession = ended.recorded }
+        if let prev = prevSession, prev.id == sessionId, !prev.hasRecording {
+            prevSession = prev.recorded
+            notifyCrashStampLocked()
+        }
     }
 
     /// Whether an event of `sessionId` reports a recording. Asked against the event's own session, not the live one;
@@ -649,7 +701,7 @@ public class SessionManager {
 
         sessionLock.lock()
         let current = self.sessionMetadata
-        let prev = self.prevSessionMetadata
+        let prev = self.prevSession
         let sampledIn = self._isSessionSampledIn
         let errorOnly = self._isSessionErrorOnly
         sessionLock.unlock()
@@ -661,17 +713,8 @@ public class SessionManager {
             attrs.append((Keys.spanSessionSampledIn.rawValue, String(sampledIn)))
             attrs.append((Keys.spanSessionOnlyWithErrorMode.rawValue, String(errorOnly)))
         }
-        attrs += Self.prevSessionAttributes(prev).compactMap { attr in attr.value.map { (attr.key, $0) } }
+        attrs += PrevSession.spanAttributes(of: prev).compactMap { attr in attr.value.map { (attr.key, $0) } }
         return attrs
-    }
-
-    /// The `prev_*` breadcrumbs a span records for `prev`, every key present; a nil value is one it has none of.
-    private static func prevSessionAttributes(_ prev: SessionMetadata?) -> [(key: String, value: String?)] {
-        [
-            (Keys.prevPid.rawValue, prev?.oldPid),
-            (Keys.prevSessionId.rawValue, prev?.oldSessionId),
-            (Keys.prevSessionCreationDate.rawValue, prev?.oldSessionTimeInterval.map { String(Int($0)) })
-        ]
     }
 
     internal var lastLaunchSession: LastLaunchSession? {
@@ -728,7 +771,7 @@ public class SessionManager {
                             creationDate: current.sessionCreationDate,
                             sampledIn: self._isSessionSampledIn,
                             errorOnly: self._isSessionErrorOnly,
-                            prevSession: self.prevSessionMetadata,
+                            prevSession: self.prevSession,
                             view: self.viewProvider?())
     }
 
@@ -773,6 +816,21 @@ public class SessionManager {
         return result
     }
     
+    /// The live session as the one after it names it, or the one before it when the live one sent
+    /// nothing that is shown: it was sampled out, was held for an error that never came, or started while
+    /// the user was away and had no event. nil when there is none, or after shutdown.
+    /// PRECONDITION: caller holds `sessionLock`.
+    private func liveAsPrevSessionLocked() -> PrevSession? {
+        guard let live = liveIdentityLocked() else { return nil }
+        return liveSentSomethingLocked() ? live : prevSession
+    }
+
+    /// PRECONDITION: caller holds `sessionLock`.
+    private func liveIdentityLocked() -> PrevSession? {
+        guard let live = sessionMetadata, !live.sessionId.isEmpty else { return nil }
+        return PrevSession(id: live.sessionId, creationDate: live.sessionCreationDate, hasRecording: Self.isRemembered(live.sessionId))
+    }
+
     public func shutdown() {
         sessionLock.lock()
         self.sessionMetadata = SessionMetadata(sessionId: "",
@@ -852,6 +910,9 @@ public class SessionManager {
                 self.endedSessions.removeFirst(self.endedSessions.count - Self.endedSessionsKept)
             }
         }
+        self.unsentEndedSession = liveSentSomethingLocked() ? nil : liveIdentityLocked()
+        self.prevSession = liveAsPrevSessionLocked()
+        self.liveStartedWhileAway = isUserAwayLocked(at: Date())
         self.prevSessionMetadata = self.sessionMetadata
         // A rotation counts as activity, as on Android: export and the bus both see the new session live.
         self.busIdle = false
@@ -935,6 +996,11 @@ public class SessionManager {
         fireRotationCallbacks(pending)
     }
 
+    /// PRECONDITION: caller holds `sessionLock`.
+    private func isUserAwayLocked(at now: Date) -> Bool {
+        now.timeIntervalSince(userLastSeen) > idleInterval
+    }
+
     internal func updateActivityTime() {
         // Both the idle check AND the rotation+gate-close happen under a single
         // lock acquisition. The "gate" that prevents repeat rotation is
@@ -950,11 +1016,13 @@ public class SessionManager {
         // A user who was away for the timeout returns in a session of their own, also when one that is
         // not idle yet started meanwhile.
         let now = Date()
-        if isIdle || now.timeIntervalSince(userLastSeen) > idleInterval {
+        let sessionIsOver = isIdle || isUserAwayLocked(at: now)
+        // Before the rotation: the session a return starts is not one that started while away.
+        userLastSeen = now
+        if sessionIsOver {
             Log.d("[SDK] transitioning from idle to active state")
             pending = performRotationLocked()
         }
-        userLastSeen = now
         lastActivity = Date()
         publishBusSessionLocked()
         armIdleCheckLocked()

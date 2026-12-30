@@ -38,7 +38,8 @@ final class HybridBeforeSendInstrumentationDataTests: XCTestCase {
     /// A real `SpanData` (the `export()` path consumes `[SpanData]`) of the given event type,
     /// carrying the session + http attributes the cx_rum.* mirror reads. network-request /
     /// custom-span are the two types that emit `instrumentation_data`.
-    private func makeHybridSpan(eventType: CoralogixEventType) -> SpanData {
+    private func makeHybridSpan(eventType: CoralogixEventType,
+                                extraAttributes: [String: AttributeValue] = [:]) -> SpanData {
         let attributes: [String: AttributeValue] = [
             Keys.eventType.rawValue: AttributeValue(eventType.rawValue),
             Keys.severity.rawValue: AttributeValue("3"),
@@ -58,7 +59,7 @@ final class HybridBeforeSendInstrumentationDataTests: XCTestCase {
                         name: "testSpan_\(eventType.rawValue)",
                         kind: .client,
                         startTime: Date(),
-                        attributes: attributes,
+                        attributes: attributes.merging(extraAttributes) { _, extra in extra },
                         endTime: Date(),
                         hasEnded: true)
     }
@@ -93,6 +94,31 @@ final class HybridBeforeSendInstrumentationDataTests: XCTestCase {
     }
 
     // MARK: - Tests
+
+    /// The wrapper gets the link to the previous session, and what it hands back uploads with it.
+    func test_hybridPath_carriesThePreviousSession_toTheWrapperAndToTheUpload() throws {
+        var captured: [[String: Any]] = []
+        coralogixRum = makeHybridRum { captured = $0 }
+        let exporter = try XCTUnwrap(coralogixRum.coralogixExporter)
+        let uploader = CapturingUploader()
+        exporter.spanUploader = uploader
+
+        _ = exporter.export(spans: [makeHybridSpan(eventType: .networkRequest, extraAttributes: [
+            Keys.prevSessionId.rawValue: AttributeValue("session_000"),
+            Keys.prevSessionCreationDate.rawValue: AttributeValue("1609455600"),
+            Keys.prevSessionHasRecording.rawValue: AttributeValue("true")
+        ])], explicitTimeout: nil)
+        exporter.sendBeforeSendData(data: captured)
+
+        for event in [try XCTUnwrap(captured.first), try XCTUnwrap(uploader.uploaded?.first)] {
+            let session = try XCTUnwrap(textCxRum(of: event)[Keys.sessionContext.rawValue] as? [String: Any])
+            let prev = try XCTUnwrap(session["prev_session"] as? [String: Any])
+            XCTAssertEqual(prev["session_id"] as? String, "session_000")
+            XCTAssertEqual(prev["session_creation_date"] as? Int, 1_609_455_600_000)
+            XCTAssertEqual(prev["hasRecording"] as? Bool, true)
+            XCTAssertEqual(prev["hasScreenshot"] as? Bool, true)
+        }
+    }
 
     /// Primary acceptance: an editable field (user_email) and labels edited on the hybrid
     /// batch propagate into BOTH destinations of the uploaded payload.

@@ -158,6 +158,7 @@ final class LiveSessionRecordTests: XCTestCase {
         exporter.set(cxView: CXView(state: .notifyOnAppear, name: "Checkout"))
         manager.incrementClickCounter()
         let before = try XCTUnwrap(manager.currentSessionId)
+        manager.markRecorded(before)
 
         manager.setupSessionMetadata()
 
@@ -165,6 +166,8 @@ final class LiveSessionRecordTests: XCTestCase {
         XCTAssertNotEqual(rotated.sessionId, before)
         XCTAssertEqual(rotated.viewName, "Checkout")
         XCTAssertEqual(rotated.viewNumber, 0)
+        XCTAssertFalse(rotated.hasRecording)
+        XCTAssertEqual(manager.snapshotStore.record(for: before)?.hasRecording, true)
         XCTAssertEqual(rotated.actionCount, 0, "the new session's counters start over")
         XCTAssertEqual(manager.snapshotStore.record(for: before)?.actionCount, 1, "the ended session keeps its record")
     }

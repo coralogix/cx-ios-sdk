@@ -298,9 +298,22 @@ public class CoralogixExporter: SpanExporter {
         guard !events.isEmpty else { return .delivered }
         // Re-checked here: an export can pass the entry check just before shutdown retires this
         // exporter, and a later init reopens the process-wide gate the uploader checks.
-        let result = isRetired ? .notAttempted : spanUploader.upload(shapedForUpload(events), endPoint: self.endPoint)
+        let retired = isRetired
+        if !retired { markSessionsSent(in: events) }
+        let result = retired ? .notAttempted : spanUploader.upload(shapedForUpload(events), endPoint: self.endPoint)
         resolveLiveDeliveries(of: events, result: result)
         return result
+    }
+
+    /// `internal` events do not count: a session with nothing but its init is not shown anywhere.
+    private func markSessionsSent(in events: [[String: Any]]) {
+        let sessionIds = events.compactMap { event -> String? in
+            let cxRum = Self.cxRum(of: event)
+            let eventContext = cxRum?[Keys.eventContext.rawValue] as? [String: Any]
+            guard eventContext?[Keys.type.rawValue] as? String != CoralogixEventType.internalKey.rawValue else { return nil }
+            return (cxRum?[Keys.sessionContext.rawValue] as? [String: Any])?[Keys.sessionId.rawValue] as? String
+        }
+        Set(sessionIds).forEach(sessionManager.markSent)
     }
 
     /// Encoded events as the platform's schema accepts them. On tvOS `interaction_context` is

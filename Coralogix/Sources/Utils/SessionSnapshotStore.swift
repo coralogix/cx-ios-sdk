@@ -50,8 +50,7 @@ extension SessionSnapshotRecord {
 }
 
 /// Counters of sessions that are no longer live, for events still reported under one of them —
-/// a crash recovered on a later launch, a span restored to the previous session by pid, or a
-/// span exported after a rotation. Those events must not read or bump the live session's
+/// a crash recovered on a later launch, or a span exported after a rotation. Those events must not read or bump the live session's
 /// counters, which describe a different session.
 ///
 /// `LiveSessionRecorder` writes the live session's record to this launch's own file whenever its

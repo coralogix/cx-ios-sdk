@@ -308,7 +308,8 @@ extension CoralogixRum: StoredCrashSending {
             session = .init(id: named.id,
                             creationDate: named.creationTimeMillis.map { TimeInterval($0) / 1000 },
                             sampledIn: named.sampledIn,
-                            errorOnly: named.errorOnly)
+                            errorOnly: named.errorOnly,
+                            prevSession: named.prevSession)
         } else if let last = sessionManager.lastLaunchSession {
             session = .init(id: last.sessionId, creationDate: last.creationDate,
                             sampledIn: last.sampledIn, errorOnly: last.errorOnly)
@@ -356,10 +357,9 @@ extension CoralogixRum: StoredCrashSending {
     /// would be dropped and purged as resolved.
     internal func attribute(_ span: any Span, to record: StoredCrashRecord) {
         span.setAttribute(key: Keys.sessionId.rawValue, value: record.session.id)
-        // The relaunch's previous-session breadcrumbs would override the session set here when
-        // the previous launch's pid is the crashed one.
-        for key in [Keys.prevPid, .prevSessionId, .prevSessionCreationDate] {
-            span.setAttribute(key: key.rawValue, value: nil as AttributeValue?)
+        // None included: the relaunch's own previous session is not the crashed one's.
+        for attribute in PrevSession.spanAttributes(of: record.session.prevSession) {
+            span.setAttribute(key: attribute.key, value: attribute.value.map(AttributeValue.string))
         }
         if let creationDate = record.session.creationDate {
             span.setAttribute(key: Keys.sessionCreationDate.rawValue, value: String(Int(creationDate)))

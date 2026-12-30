@@ -91,7 +91,9 @@ extension CoralogixRum {
         guard isLive, let sessionManager else { return }
         switch message {
         case .recordingStarted(let sessionId):
-            guard sessionManager.isCurrentOrPreviousSession(sessionId) else { return }
+            guard sessionManager.isCurrentOrPreviousSession(sessionId) else {
+                return sessionManager.markEndedRecorded(sessionId)
+            }
             sessionManager.markRecorded(sessionId)
             // A late one for the previous session: its final record is already written.
             coralogixExporter?.sessionRecorder.markRecorded(sessionId)

@@ -855,8 +855,7 @@ class CxRumBuilderTests: XCTestCase {
     //
     // The live counters and snapshot throttle describe the live session ("session_001" here).
     // A span reported under another session — a crash recovered on the next launch, a span
-    // restored to the previous session by pid, a span exported after a rotation — must leave
-    // them alone and carry the counts its own session last persisted, or no snapshot at all.
+    // exported after a rotation — must leave them alone and carry the counts its own session last persisted, or no snapshot at all.
 
     private let crashedSessionRecord = SessionSnapshotRecord(sessionId: "crashed-session",
                                                              errorCount: 2,
@@ -962,23 +961,6 @@ class CxRumBuilderTests: XCTestCase {
         let second = try XCTUnwrap(build(makeSpan(sessionId: "crashed-session"))?.snapshotContext)
 
         XCTAssertEqual([first.errorCount, second.errorCount], [3, 4])
-    }
-
-    func test_build_spanRestoredToPreviousSessionByPid_usesThatSessionsRecord() throws {
-        mockSessionManager = makeSessionManager(previousLaunchRecord: crashedSessionRecord)
-        let restored = makeSpan(sessionId: "session_001", extraAttributes: [
-            Keys.pid.rawValue: AttributeValue("4242"),
-            Keys.prevPid.rawValue: AttributeValue("4242"),
-            Keys.prevSessionId.rawValue: AttributeValue("crashed-session"),
-            Keys.prevSessionCreationDate.rawValue: AttributeValue("1609459100")
-        ])
-
-        let cxRum = try XCTUnwrap(build(restored))
-
-        XCTAssertEqual(cxRum.sessionContext?.sessionId, "crashed-session",
-                       "Precondition: pid == prev_pid reports the previous session")
-        XCTAssertEqual(cxRum.snapshotContext?.errorCount, 3)
-        XCTAssertEqual(mockSessionManager.incrementErrorCounterCallCount, 0)
     }
 
     func test_build_spanExportedAfterRotation_usesItsSessionsLastRecord() throws {

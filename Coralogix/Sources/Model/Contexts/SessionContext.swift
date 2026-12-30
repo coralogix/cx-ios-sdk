@@ -15,7 +15,6 @@ struct SessionContext {
     private(set) var userMetadata: [String: String]?
     private(set) var accountId: String?
     private(set) var accountName: String?
-    var isPidEqualToOldPid: Bool = false
     var hasRecording: Bool = false
     // Whether the session this event belongs to was sampled in. false means the event
     // reached export only because its type is in excludeFromSampling. Read from the span
@@ -26,6 +25,8 @@ struct SessionContext {
     // Whether the session is held until an error. Read from the span's creation-time stamp, like
     // isSessionSampledIn; a span without the stamp belongs to a session that is not.
     var onlyWithErrorMode: Bool = false
+    /// The session before this event's own, from the span's creation-time stamp; nil when there was none.
+    var prevSession: PrevSession?
 
     init?(otel: SpanDataProtocol,
           userMetadata: [String: String]?,
@@ -36,7 +37,7 @@ struct SessionContext {
             return nil  // Drop span if session attributes are missing
         }
 
-        (self.sessionId, self.sessionCreationDate, self.isPidEqualToOldPid) = sessionInfo
+        (self.sessionId, self.sessionCreationDate) = sessionInfo
 
         self.userId = otel.getString(forKey: .userId) ?? ""
         self.userName = otel.getString(forKey: .userName) ?? ""
@@ -47,16 +48,10 @@ struct SessionContext {
         self.hasRecording = hasRecording
         self.isSessionSampledIn = otel.getString(forKey: .spanSessionSampledIn).map { $0 == "true" } ?? true
         self.onlyWithErrorMode = otel.getString(forKey: .spanSessionOnlyWithErrorMode) == "true"
+        self.prevSession = PrevSession(otel: otel)
     }
     
-    private static func resolveSession(from otel: SpanDataProtocol) -> (id: String, creationDate: TimeInterval, isPidEqual: Bool)? {
-        if shouldRestorePreviousSession(from: otel),
-           let oldSessionId = otel.getString(forKey: .prevSessionId),
-           let oldCreationDateString = otel.getString(forKey: .prevSessionCreationDate),
-            let oldCreationDate = TimeInterval(oldCreationDateString) {
-            return (oldSessionId, oldCreationDate, true)
-        }
-        
+    private static func resolveSession(from otel: SpanDataProtocol) -> (id: String, creationDate: TimeInterval)? {
         // CRITICAL: Session attributes MUST be present on spans
         // If missing, this indicates a bug in instrumentation
         guard let sessionId = otel.getString(forKey: .sessionId) else {
@@ -74,7 +69,7 @@ struct SessionContext {
             return nil
         }
         
-        return (sessionId, creationDate, false)
+        return (sessionId, creationDate)
     }
     
     /// Replaces the identity fields with the context a `PendingSnapshotTrigger` was
@@ -93,14 +88,6 @@ struct SessionContext {
         self.accountName = userContext?.accountName
     }
 
-    static func shouldRestorePreviousSession(from otel: SpanDataProtocol) -> Bool {
-        guard let pid = otel.getString(forKey: .pid),
-              let oldPid = otel.getString(forKey: .prevPid) else {
-            return false
-        }
-        return pid == oldPid
-    }
-    
     func getDictionary() -> [String: Any] {
         var result = [String: Any]()
         
@@ -112,6 +99,9 @@ struct SessionContext {
         result[Keys.hasRecording.rawValue] = self.hasRecording
         result[Keys.isSessionSampledIn.rawValue] = self.isSessionSampledIn
         result[Keys.onlyWithErrorMode.rawValue] = self.onlyWithErrorMode
+        if let prevSession = self.prevSession {
+            result[Keys.prevSession.rawValue] = prevSession.getDictionary()
+        }
         if let userMetadata = self.userMetadata {
             result[Keys.userMetadata.rawValue] = userMetadata
         }
@@ -121,13 +111,6 @@ struct SessionContext {
         if let accountName = self.accountName {
             result[Keys.accountName.rawValue] = accountName
         }
-        return result
-    }
-    
-    func getPrevSessionDictionary() -> [String: Any] {
-        var result = [String: Any]()
-        result[Keys.sessionId.rawValue] = self.sessionId
-        result[Keys.sessionCreationDate.rawValue] = self.sessionCreationDate.milliseconds
         return result
     }
 }

@@ -69,7 +69,7 @@ public class CxSpan {
                 // beforeSend is called, but a callback could still inject them into the
                 // returned dict, causing mergeDictionaries to deep-merge tampered values.
                 // Always restore each from originalCxRum so span identity (traceId/spanId),
-                // dedup (fingerPrint), session continuity (prevSession), runtime constants
+                // dedup (fingerPrint), runtime constants
                 // (mobileSdk/timestamp/platform), and SDK-owned counters (snapshotContext /
                 // isSnapshotEvent) cannot be edited or forged.
                 for key in CxSpan.restoredCxRumKeys {
@@ -80,7 +80,7 @@ public class CxSpan {
                     }
                 }
 
-                // Restore stripped sessionContext fields (sessionId, sessionCreationDate)
+                // Restore stripped sessionContext fields (sessionId, sessionCreationDate, prevSession)
                 // for the same reason — a callback could inject them inside sessionContext.
                 // isSessionSampledIn stays VISIBLE in the subset (callbacks filter on it —
                 // that's its purpose) but is restored here so it's read-only: it records
@@ -93,6 +93,7 @@ public class CxSpan {
                     if var mergedSession = mergedDict[Keys.sessionContext.rawValue] as? [String: Any] {
                         mergedSession[Keys.sessionId.rawValue] = originalSession[Keys.sessionId.rawValue]
                         mergedSession[Keys.sessionCreationDate.rawValue] = originalSession[Keys.sessionCreationDate.rawValue]
+                        mergedSession[Keys.prevSession.rawValue] = originalSession[Keys.prevSession.rawValue]
                         mergedSession[Keys.isSessionSampledIn.rawValue] = originalSession[Keys.isSessionSampledIn.rawValue]
                         // Visible and read-only like isSessionSampledIn. hasError is stamped only
                         // after beforeSend, so the original never has it and a forged one goes.
@@ -329,10 +330,11 @@ public class CxSpan {
 
     func createSubsetOfCxRum(from originalCxRum: [String: Any]) -> [String: Any] {
         var editableCxRum = originalCxRum
-        // Remove sessionCreationDate and sessionId form sessionContext
+        // Remove the session's identity, and the previous one's, from sessionContext
         if var sessionContext = editableCxRum[Keys.sessionContext.rawValue] as? [String: Any] {
             sessionContext.removeValue(forKey: Keys.sessionCreationDate.rawValue)
             sessionContext.removeValue(forKey: Keys.sessionId.rawValue)
+            sessionContext.removeValue(forKey: Keys.prevSession.rawValue)
             editableCxRum[Keys.sessionContext.rawValue] = sessionContext
         }
 
@@ -367,7 +369,6 @@ protocol KeyChainProtocol: AnyObject {
 public struct SessionMetadata {
     var sessionId: String
     var sessionCreationDate: TimeInterval
-    var oldPid: String?
     var oldSessionId: String?
     var oldSessionTimeInterval: TimeInterval?
     /// Sampling decision of the previous launch's session, recovered from the keychain.
@@ -393,12 +394,11 @@ public struct SessionMetadata {
     mutating func loadPrevSession(keychain: KeyChainProtocol) {
         let newPid = getpid()
         
-        if let oldPid = keychain.readStringFromKeychain(service: Keys.service.rawValue, key: Keys.pid.rawValue),
+        if keychain.readStringFromKeychain(service: Keys.service.rawValue, key: Keys.pid.rawValue) != nil,
            let oldSessionId = keychain.readStringFromKeychain(service: Keys.service.rawValue,
                                                                key: Keys.keySessionId.rawValue),
            let oldSessionTimeInterval = keychain.readStringFromKeychain(service: Keys.service.rawValue,
                                                                          key: Keys.keySessionTimeInterval.rawValue) {
-            self.oldPid = oldPid
             self.oldSessionId = oldSessionId
             self.oldSessionTimeInterval = TimeInterval(oldSessionTimeInterval)
             // Optional on purpose: launches recorded by SDK versions that predate the

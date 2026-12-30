@@ -93,7 +93,6 @@ final class CxRumTests: XCTestCase {
         XCTAssertNotNil(cxRum.sessionContext)
         XCTAssertNotNil(cxRum.errorContext)
         XCTAssertNotNil(cxRum.deviceContext)
-        XCTAssertNil(cxRum.prevSessionContext)
         XCTAssertEqual(cxRum.labels as? [String: String], ["key": "value"])
     }
     

@@ -26,6 +26,8 @@ struct StoredCrashRecord: Codable, Equatable {
         let sampledIn: Bool?
         /// Whether the session was held until an error; nil in a record written before it was kept.
         var errorOnly: Bool? = nil
+        /// The session before it; nil when there was none, and in a record written before it was kept.
+        var prevSession: PrevSession? = nil
     }
 
     let crashId: String
