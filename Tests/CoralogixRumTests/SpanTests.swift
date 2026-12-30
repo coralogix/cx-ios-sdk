@@ -438,7 +438,6 @@ class SessionMetadataTests: XCTestCase {
         
         XCTAssertEqual(metadata.sessionId, "sessionId123")
         XCTAssertEqual(metadata.sessionCreationDate, 1622505600)
-        XCTAssertEqual(metadata.oldPid, pidStr)
         XCTAssertEqual(metadata.oldSessionId, "session12345")
         XCTAssertEqual(metadata.oldSessionTimeInterval, timeInterval)
     }

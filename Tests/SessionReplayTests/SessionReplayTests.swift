@@ -58,6 +58,27 @@ class SessionReplayTests: XCTestCase {
         }
     }
 
+    /// Recording goes on over a shutdown and a new init; from then on the new instance captures.
+    func testCaptureTimer_afterANewInit_asksTheNewInstance() throws {
+        let first = MockCoralogix()
+        SdkManager.shared.register(coralogixInterface: first)
+        let options = SessionReplayOptions(recordingType: .image)
+        SessionReplay.initializeWithOptions(sessionReplayOptions: options)
+        let replay: SessionReplay = SessionReplay.shared
+        replay.isDummyInstance = false
+        replay.update(sessionReplayModel: MockSessionReplayModel(sessionReplayOptions: options))
+        replay.startRecording()
+        defer { replay.stopRecording() }
+        first.periodicallyCaptureEventCalled = false
+        let second = MockCoralogix()
+        SdkManager.shared.register(coralogixInterface: second)
+
+        try XCTUnwrap(replay.sessionReplayModel?.captureTimer).fire()
+
+        XCTAssertTrue(second.periodicallyCaptureEventCalled)
+        XCTAssertFalse(first.periodicallyCaptureEventCalled, "it was shut down")
+    }
+
     func testCaptureEvent_capturesImageWhenRecording() {
         let expectation = self.expectation(description: "Timer should trigger captureImage after 3 seconds")
         // Initialize the SRNetworkManager

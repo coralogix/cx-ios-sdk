@@ -108,17 +108,6 @@ final class SessionContextTests: XCTestCase {
         XCTAssertEqual(dictionary[Keys.hasRecording.rawValue] as? Bool, true)
     }
 
-    func testGetPrevSessionDictionary() {
-        guard let context = SessionContext(otel: mockSpanData, userMetadata: nil) else {
-            XCTFail("SessionContext init failed")
-            return
-        }
-        let prevDictionary = context.getPrevSessionDictionary()
-        
-        XCTAssertEqual(prevDictionary[Keys.sessionId.rawValue] as? String, "session_001")
-        XCTAssertEqual(prevDictionary[Keys.sessionCreationDate.rawValue] as? Int, 1609459200.milliseconds)
-    }
-    
     func testResetSessionMetaDataDictionary() {
         XCTAssertNotNil(sessionMetadata)
         sessionMetadata.resetSessionMetadata()

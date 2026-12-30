@@ -12,6 +12,13 @@ import CoreImage
 
 typealias URLProcessingCompletion = (CIImage?, URLEntry?) -> Void
 
+/// The session a frame was captured in, with the uploader that knows its start, server and key.
+/// Travels with the frame, which can still be waiting for its encode or scan when the next one starts.
+struct FrameOwner {
+    var sessionId: String
+    let network: SRNetworkManager?
+}
+
 struct URLEntry {
     let url: URL
     let timestamp: TimeInterval
@@ -27,6 +34,7 @@ struct URLEntry {
     /// The regions this frame blacked out, in screen points, as collected by the capture pass.
     /// ScannerPipeline tests `point` against these to decide whether to draw a tap marker.
     var maskRects: [CGRect] = []
+    var owner: FrameOwner? = nil
     let completion: URLProcessingCompletion?
     var finalImage: CIImage? = nil
     var ciImage: CIImage? {

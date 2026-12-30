@@ -424,6 +424,81 @@ final class SessionReplayModelTests: XCTestCase {
         }
     }
     
+    /// The session can end while its frame is uploading; the frame is still of that session.
+    func testCompressAndSendData_uploadEndingAfterTheSession_marksTheSessionItWasSentFor() {
+        let network = MockSRNetworkManager()
+        network.holdsCompletions = true
+        sessionReplayModel = SessionReplayModel(networkManager: network)
+        sessionReplayModel.sessionId = "RECORDED"
+
+        _ = sessionReplayModel.compressAndSendData(data: Data("frame".utf8), urlEntry: nil)
+        sessionReplayModel.sessionId = "next"
+        network.heldCompletions.forEach { $0(.success) }
+
+        XCTAssertEqual(mockCoralogix.recordedSessionIds, ["recorded"])
+    }
+
+    /// A frame waits for its encode and its scan. A session that starts meanwhile, of a new init
+    /// too, must not take it over: not under its id, and not to its server with its key.
+    func testFrameSentAfterANewSession_goesOutAsTheSessionItWasCapturedIn() throws {
+        mockCoralogix.publicKey = "first-key"
+        mockCoralogix.sessionCreationTimestamp = 1_000
+        var networks: [MockSRNetworkManager] = []
+        let model = SessionReplayModel(sessionReplayOptions: SessionReplayOptions(), makeNetworkManager: {
+            let network = MockSRNetworkManager()
+            networks.append(network)
+            return network
+        })
+        model.updateSessionId(with: "first")
+        let sent = expectation(description: "the frame is handed to the scanners")
+        var entry: URLEntry?
+        let observation = model.urlManager.$lastEntry.compactMap { $0 }.sink { entry = $0; sent.fulfill() }
+        defer { observation.cancel() }
+        _ = model.captureImage(properties: [Keys.screenshotData.rawValue: Data("frame".utf8)])
+
+        let second = MockCoralogix()
+        second.publicKey = "second-key"
+        second.sessionCreationTimestamp = 2_000
+        SdkManager.shared.register(coralogixInterface: second)
+        model.updateSessionId(with: "second")
+        wait(for: [sent], timeout: 5)
+        _ = model.compressAndSendData(data: Data("frame".utf8), urlEntry: try XCTUnwrap(entry))
+
+        let sender = try XCTUnwrap(networks.first { $0.didSendData })
+        XCTAssertEqual(networks.filter { $0.didSendData }.count, 1)
+        XCTAssertEqual(sender.sentSessionIds, ["first"])
+        XCTAssertEqual(sender.publicKey, "first-key")
+        XCTAssertEqual(sender.sessionCreationTimestamp, 1_000)
+    }
+
+    func testFrameOfANewSession_goesOutWithTheNewSessionsServerKeyAndStart() throws {
+        var networks: [MockSRNetworkManager] = []
+        let model = SessionReplayModel(sessionReplayOptions: SessionReplayOptions(), makeNetworkManager: {
+            let network = MockSRNetworkManager()
+            networks.append(network)
+            return network
+        })
+        model.updateSessionId(with: "first")
+
+        let second = MockCoralogix()
+        second.publicKey = "second-key"
+        second.coralogixDomain = "https://second.com"
+        second.proxyUrl = "https://second-proxy.com"
+        second.application = "second-app"
+        second.sessionCreationTimestamp = 2_000
+        SdkManager.shared.register(coralogixInterface: second)
+        model.updateSessionId(with: "second")
+        _ = model.compressAndSendData(data: Data("frame".utf8), urlEntry: nil)
+
+        let sender = try XCTUnwrap(networks.first { $0.didSendData })
+        XCTAssertEqual(sender.sentSessionIds, ["second"])
+        XCTAssertEqual(sender.publicKey, "second-key")
+        XCTAssertEqual(sender.endPoint, "https://second.com\(Global.sessionReplayPath.rawValue)")
+        XCTAssertEqual(sender.proxyUrl, "https://second-proxy.com")
+        XCTAssertEqual(sender.application, "second-app")
+        XCTAssertEqual(sender.sessionCreationTimestamp, 2_000)
+    }
+
     func testCompressAndSendData_withInvalidData_shouldReturnFailure() {
         // Arrange
         let invalidData = Data("".utf8) // Empty payload to test error handling
@@ -608,6 +683,9 @@ class MockURLManager: URLManager {
 final class MockSRNetworkManager: SRNetworkManager {
     var didSendData = false
     var sentChunks: [Data] = []
+    private(set) var sentSessionIds: [String] = []
+    var holdsCompletions = false
+    private(set) var heldCompletions: [(SessionReplayResultCode) -> Void] = []
     
     override func send(_ data: Data,
                        urlEntry: URLEntry?,
@@ -616,7 +694,12 @@ final class MockSRNetworkManager: SRNetworkManager {
                        completion: @escaping (SessionReplayResultCode) -> Void) {
         didSendData = true
         sentChunks.append(data)
-        completion(.success)
+        sentSessionIds.append(sessionId)
+        if holdsCompletions {
+            heldCompletions.append(completion)
+        } else {
+            completion(.success)
+        }
     }
 }
 

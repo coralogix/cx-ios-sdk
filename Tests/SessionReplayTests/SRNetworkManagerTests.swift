@@ -313,8 +313,10 @@ class MockCoralogix: CoralogixInterface {
         periodicallyCaptureEventCalled = true
     }
     
-    func hasSessionRecording(_ hasSessionRecording: Bool) {
-        // update the coralogix sdk that there is a session recording to that session
+    private(set) var recordedSessionIds: [String] = []
+
+    func sessionWasRecorded(_ sessionId: String) {
+        recordedSessionIds.append(sessionId)
     }
     
     // Simulate getSessionID

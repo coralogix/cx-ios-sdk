@@ -986,8 +986,13 @@ final class MockSessionReplay: SessionReplayInterface {
         
     }
     
+    private(set) var sessionIds: [String] = []
+    /// The SDK's key as readable at each update, as the real replay reads it.
+    private(set) var publicKeys: [String] = []
+
     func update(sessionId: String) {
-        
+        sessionIds.append(sessionId)
+        publicKeys.append(SdkManager.shared.getCoralogixSdk()?.getPublicKey() ?? "")
     }
     
     /// Whether the double reports itself as recording; the finger-down capture is gated on it.

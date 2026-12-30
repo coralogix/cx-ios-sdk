@@ -433,7 +433,6 @@ final class BeforeSendInstrumentationDataTests: XCTestCase {
         XCTAssertNil(captured[Keys.traceId.rawValue], "traceId must not be editable")
         XCTAssertNil(captured[Keys.spanId.rawValue], "spanId must not be editable")
         XCTAssertNil(captured[Keys.fingerPrint.rawValue], "fingerPrint must not be editable")
-        XCTAssertNil(captured[Keys.prevSession.rawValue], "prevSession must not be editable")
         XCTAssertNil(captured[Keys.platform.rawValue], "platform must not be editable")
         XCTAssertNil(captured[Keys.snapshotContext.rawValue], "snapshotContext must not be editable")
         XCTAssertNil(captured[Keys.mobileSdk.rawValue], "mobileSdk must not be editable")

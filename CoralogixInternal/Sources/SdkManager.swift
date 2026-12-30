@@ -28,7 +28,8 @@ public protocol CoralogixInterface {
     func getSessionCreationTimestamp() -> TimeInterval
     func reportError(_ error: String)
     func isDebug() -> Bool
-    func hasSessionRecording(_ hasSessionRecording: Bool)
+    /// A recording of `sessionId` reached the server, possibly after that session ended.
+    func sessionWasRecorded(_ sessionId: String)
     func periodicallyCaptureEventTriggered()
     func getProxyUrl() -> String
     func isIdle() -> Bool

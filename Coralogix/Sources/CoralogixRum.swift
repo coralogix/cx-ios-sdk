@@ -134,6 +134,7 @@ public class CoralogixRum {
 
         self.setupCoreModules()
         self.setupExporter(sessionManager: sessionManager, options: options)
+        self.moveSessionReplayToFirstSession()
         self.timeMeasurementTracker = TimeMeasurementTracker(sessionManager: sessionManager)
 
         // Seed the exporter and install the reroll hooks immediately after the exporter
@@ -615,6 +616,8 @@ public class CoralogixRum {
         // make it visible. Re-arming a crash handler after an explicit shutdown is the case that
         // matters: shutdown is what a host calls when consent is withdrawn.
         self.sessionManager?.samplingReevaluationCallback = nil
+        // Session replay stays up and may already record for a new instance.
+        self.sessionManager?.sessionChangedCallback = nil
         self.sessionManager?.detachCrashStampObserver()
     }
     

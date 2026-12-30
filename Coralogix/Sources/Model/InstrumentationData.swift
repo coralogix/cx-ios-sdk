@@ -129,7 +129,8 @@ struct OtelSpan {
         // by every other entry in this enum.
         static let isNavigationEvent         = "cx_rum.is_navigation_event"
         static let viewNumber                = "cx_rum.view_number"
-        // `isForeground` is left out on purpose: no other platform puts it in the tracing data.
+        // `isForeground` and `session_context.prev_session` are left out on purpose: no other platform
+        // puts them in the tracing data.
     }
 
     // Mirrors the web SDK's buildRumContextAttributes(), using cx_rum.* prefixed keys.

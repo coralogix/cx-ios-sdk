@@ -162,7 +162,7 @@ class SessionManagerTests: XCTestCase {
     //   3. `lastSnapshotEventTime` must reset on rotation so a fresh session can
     //      emit its first snapshot immediately.
     //   4. A stale rotation must carry the dropped session id forward as
-    //      `prevSessionMetadata` (the wire-side `prev_session_id` chain).
+    //      `prevSessionMetadata`.
     //
     // Scope: these are sequential, single-thread contract tests — they verify
     // state→outcome mappings, not concurrency. Several tests mutate
@@ -240,9 +240,8 @@ class SessionManagerTests: XCTestCase {
     }
 
     /// When a stale-idle session rotates, the previously-stale ID must be preserved as
-    /// `prevSessionMetadata` so the wire-side `prev_session_id` attribute can attribute
-    /// the rotation correctly (the dashboard relies on this to chain sessions). Catches
-    /// regressions where a rotation drops the previous attribution instead of carrying it.
+    /// `prevSessionMetadata`: the ended session's final record is filed under that id. What events
+    /// send about the previous session is covered by `PrevSessionTests`.
     func testStaleRotation_preservesStaleIdAsPrevSession() {
         sessionManager.setupSessionMetadata()
         guard var metadata = sessionManager.sessionMetadata else {
@@ -258,7 +257,7 @@ class SessionManagerTests: XCTestCase {
 
         let prev = sessionManager.getPrevSessionMetadata()
         XCTAssertEqual(prev?.sessionId, staleSessionId,
-            "Rotation must retain the stale session ID as the previous session so spans carry correct prev_session_id attribution")
+            "Rotation must retain the stale session ID as the previous session")
     }
 
     // MARK: - Pending snapshot trigger (setUserContext promotion)
@@ -415,12 +414,7 @@ class SessionManagerTests: XCTestCase {
     /// A request reported after its session ended carries the `prev_*` breadcrumbs a span made in that
     /// session recorded, not the ones of the session live when it completes.
     func testStartSessionSpanAttributes_endedSession_carriesItsOwnPrevSessionBreadcrumbs() throws {
-        // The test host's keychain keeps nothing, so the breadcrumbs are seeded through a mock one.
-        let keychain = MockKeyschainManager()
-        _ = SessionMetadata(sessionId: "before-start", sessionCreationDate: 1_600_000_000, using: keychain)
-        sessionManager.sessionMetadata = SessionMetadata(sessionId: "seeded",
-                                                         sessionCreationDate: Date().timeIntervalSince1970,
-                                                         using: keychain)
+        sessionManager.makeLive(sessionId: "before-start")
         sessionManager.setupSessionMetadata()
         let startSessionId = try XCTUnwrap(sessionManager.getSessionMetadata()?.sessionId)
         let madeInIt = Dictionary(uniqueKeysWithValues: sessionManager.sessionSpanAttributes())
@@ -432,7 +426,7 @@ class SessionManagerTests: XCTestCase {
 
         let stamped = values(try XCTUnwrap(sessionManager.startSessionSpanAttributes(startSessionId)))
         XCTAssertEqual(stamped[Keys.sessionId.rawValue], .string(startSessionId))
-        for key in [Keys.prevPid.rawValue, Keys.prevSessionId.rawValue, Keys.prevSessionCreationDate.rawValue] {
+        for key in [Keys.prevSessionId.rawValue, Keys.prevSessionCreationDate.rawValue, Keys.prevSessionHasRecording.rawValue] {
             XCTAssertNotNil(madeInIt[key], key)
             XCTAssertEqual(stamped[key], madeInIt[key].map(AttributeValue.string), key)
         }

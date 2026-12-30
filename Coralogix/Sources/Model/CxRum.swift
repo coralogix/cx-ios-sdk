@@ -12,7 +12,6 @@ struct CxRum {
     let networkRequestContext: NetworkRequestContext
     let versionMetadata: VersionMetadata
     let sessionContext: SessionContext?
-    let prevSessionContext: SessionContext?
     let eventContext: EventContext
     let logContext: LogContext
     let mobileSDK: MobileSDK

@@ -51,7 +51,7 @@ public enum Keys: String {
     case hasError
     case prevSessionCreationDate
     case prevSessionId
-    case prevPid
+    case prevSessionHasRecording
     case userAgent = "user_agent"
     case browser
     case browserVersion
@@ -275,6 +275,7 @@ public enum Keys: String {
     case events
     case chunk
     case hasRecording
+    case hasScreenshot
     case snapshotId
     case snapshotCreationTime
     case screenshotId
@@ -283,6 +284,7 @@ public enum Keys: String {
     case containsSwiftUIContent
     case maskRects
     case nativeMaskRects
+    case frameOwner
     /// The view id handed to `flutterViewBitmapProvider`. The same string Android passes; the
     /// plugin ignores it on both platforms and routes every capture to Flutter's implicit view.
     case flutterImplicitViewId = "cx_flutter_implicit_view"
