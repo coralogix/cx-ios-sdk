@@ -179,6 +179,20 @@ final class PrevSessionTests: XCTestCase {
         XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), away)
     }
 
+    /// Two sessions sent nothing when they ended, and the event of the first one still goes out.
+    func test_anEventExportedAfterAnotherSessionThatSentNothing_makesItsSessionTheNamedOne() throws {
+        let (sdk, manager) = try start()
+        try passAnHourAway(manager)
+        let away = try identity(of: manager)
+        let event = try spanData(in: sdk)
+        try passAnHourAway(manager)
+        manager.updateActivityTime()
+
+        export(event, from: sdk)
+
+        XCTAssertEqual(try prevIdentity(in: sessionContext(in: sdk)), away)
+    }
+
     /// The session the user left is two back by then, and still the one that is named.
     func test_aRecordingOfTheSessionTheUserLeft_reportedAfterTheReturn_stillCounts() throws {
         let (sdk, manager) = try start()

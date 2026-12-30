@@ -340,21 +340,21 @@ public class SessionManager {
     private var liveStartedWhileAway = false
 
     /// Of the sessions not sent as a whole (sampled out, held until an error, or started while the user
-    /// was away): the last one that sent an event, and the one that ended having sent none so far,
-    /// whose event can still be on the way. Guarded by `sessionLock`.
+    /// was away): the last one that sent an event, and the ones that ended after `prevSession` having
+    /// sent none so far, oldest first, whose events can still be on the way. Guarded by `sessionLock`.
     private var sentSessionId: String?
-    private var unsentEndedSession: PrevSession?
+    private var unsentEndedSessions: [PrevSession] = []
 
-    /// An event of `sessionId` goes out. When that session has just ended, it is the previous
-    /// session after all.
+    /// An event of `sessionId` goes out. When that session ended after the one named as previous, it is
+    /// the previous session after all.
     func markSent(_ sessionId: String) {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         if sessionMetadata?.sessionId == sessionId {
             sentSessionId = sessionId
-        } else if let ended = unsentEndedSession, ended.id == sessionId {
-            prevSession = ended
-            unsentEndedSession = nil
+        } else if let index = unsentEndedSessions.firstIndex(where: { $0.id == sessionId }) {
+            prevSession = unsentEndedSessions[index]
+            unsentEndedSessions.removeFirst(index + 1)
             notifyCrashStampLocked()
         }
     }
@@ -607,7 +607,7 @@ public class SessionManager {
 
     /// PRECONDITION: caller holds `sessionLock`.
     private func markEndedRecordedLocked(_ sessionId: String) {
-        if let ended = unsentEndedSession, ended.id == sessionId { unsentEndedSession = ended.recorded }
+        unsentEndedSessions = unsentEndedSessions.map { $0.id == sessionId ? $0.recorded : $0 }
         if let prev = prevSession, prev.id == sessionId, !prev.hasRecording {
             prevSession = prev.recorded
             notifyCrashStampLocked()
@@ -816,15 +816,7 @@ public class SessionManager {
         return result
     }
     
-    /// The live session as the one after it names it, or the one before it when the live one sent
-    /// nothing that is shown: it was sampled out, was held for an error that never came, or started while
-    /// the user was away and had no event. nil when there is none, or after shutdown.
-    /// PRECONDITION: caller holds `sessionLock`.
-    private func liveAsPrevSessionLocked() -> PrevSession? {
-        guard let live = liveIdentityLocked() else { return nil }
-        return liveSentSomethingLocked() ? live : prevSession
-    }
-
+    /// The live session as the one after it names it; nil when there is none, or after shutdown.
     /// PRECONDITION: caller holds `sessionLock`.
     private func liveIdentityLocked() -> PrevSession? {
         guard let live = sessionMetadata, !live.sessionId.isEmpty else { return nil }
@@ -910,8 +902,13 @@ public class SessionManager {
                 self.endedSessions.removeFirst(self.endedSessions.count - Self.endedSessionsKept)
             }
         }
-        self.unsentEndedSession = liveSentSomethingLocked() ? nil : liveIdentityLocked()
-        self.prevSession = liveAsPrevSessionLocked()
+        let ended = liveIdentityLocked()
+        if let ended, !liveSentSomethingLocked() {
+            self.unsentEndedSessions = Array((self.unsentEndedSessions + [ended]).suffix(Self.endedSessionsKept))
+        } else {
+            self.prevSession = ended
+            self.unsentEndedSessions = []
+        }
         self.liveStartedWhileAway = isUserAwayLocked(at: Date())
         self.prevSessionMetadata = self.sessionMetadata
         // A rotation counts as activity, as on Android: export and the bus both see the new session live.
