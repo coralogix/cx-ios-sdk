@@ -115,9 +115,10 @@ public class CoralogixExporter: SpanExporter {
     private let retiredLock = NSLock()
     private var _isRetired = false
 
-    /// What sessions held until an error hold, and the drain that sends it once they have one.
+    /// Stores the events kept to send later, and sends them.
+    let backup: BackupManager
+    /// Decides what sessions held until an error keep there, and when it is sent.
     let errorOnlyBuffer: ErrorOnlyBuffer
-    let errorOnlyDrain: ErrorOnlyDrain
     /// Spans of error-only sessions waiting to learn whether they are sent now, by span id, for
     /// `tracesExporter`: it sees only what is sent (see `forwardErrorOnlyTraces`). Oldest first.
     var heldTraceSpans: [(spanId: String, span: SpanData)] = []
@@ -389,16 +390,17 @@ public class CoralogixExporter: SpanExporter {
         self.viewManager = viewManager
         self.metricsManager = metricsManager
         self.sessionRecorder = LiveSessionRecorder(store: sessionManager.snapshotStore)
-        let buffer = ErrorOnlyBuffer(maxRumEvents: options.onlyWithErrorConfig.maxRumEvents)
-        // The uploader and the drain reach this exporter weakly, once init has finished.
+        // The uploader and the backup manager reach this exporter weakly, once init has finished.
         let owner = WeakExporter()
         self._spanUploader = SpanUploader(options: options,
                                           isOnline: { owner.exporter?.reachability?.isOnline ?? true })
-        self.errorOnlyBuffer = buffer
-        self.errorOnlyDrain = ErrorOnlyDrain(buffer: buffer,
-                                             isOnline: { owner.exporter?.reachability?.isOnline ?? true },
-                                             upload: { owner.exporter?.uploadHeld($0) ?? .notAttempted },
-                                             cancelUpload: { owner.exporter?.spanUploader.cancelHeldEventUploads() })
+        let backup = BackupManager(directory: ErrorOnlyBuffer.defaultDirectory,
+                                   isOnline: { owner.exporter?.reachability?.isOnline ?? true },
+                                   upload: { owner.exporter?.uploadHeld($0) ?? .notAttempted },
+                                   cancelUpload: { owner.exporter?.spanUploader.cancelHeldEventUploads() })
+        self.backup = backup
+        self.errorOnlyBuffer = ErrorOnlyBuffer(maxRumEvents: options.onlyWithErrorConfig.maxRumEvents,
+                                               store: backup.store)
 
         self.sessionManager.viewProvider = { [weak self] in
             self?.viewManager.currentView ?? (nil, nil)

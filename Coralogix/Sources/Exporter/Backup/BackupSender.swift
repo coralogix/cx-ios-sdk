@@ -1,25 +1,25 @@
 //
-//  ErrorOnlyDrain.swift
+//  BackupSender.swift
 //  Coralogix
 //
 
 import Foundation
 import CoralogixInternal
 
-/// Sends what a session held until its error (`ErrorOnlyBuffer`), in paced requests on a queue of
-/// its own, so live events are never held up behind it.
+/// Sends what sessions keep in a `BackupStore`, in paced requests on a queue of its own, so live
+/// events are never held up behind it.
 ///
 /// One request at a time, oldest events first, each closed at 500 events or 1.5 MB; the next goes
-/// a second after the previous one is answered. A request is removed from the buffer only once it
-/// is delivered or refused for good, so a drain cut short — background, kill, crash, offline —
+/// a second after the previous one is answered. A request is removed from the store only once it
+/// is delivered or refused for good, so sending cut short — background, kill, crash, offline —
 /// resumes where it stopped on a later foreground or launch, or when the network comes back,
 /// without sending anything twice.
 ///
 /// Failures follow the stored-crash rules (`CrashDeliveryScheduler`): 408, 429, 5xx and transport
 /// errors are retried at +30 s and +2 min from the first failure, honouring `Retry-After`; after
-/// that the rest waits for a later launch. A session's buffer is given up after 16 counted failures
-/// or 7 days. Offline, cancelled and unanswered attempts are not counted.
-final class ErrorOnlyDrain {
+/// that the rest waits for a later launch. What a session keeps is given up after 16 counted
+/// failures or 7 days. Offline, cancelled and unanswered attempts are not counted.
+final class BackupSender {
     static let maxEventsPerRequest = 500
     static let maxBytesPerRequest = 1_536 * 1_024
     static let gapBetweenRequests: TimeInterval = 1
@@ -36,7 +36,7 @@ final class ErrorOnlyDrain {
         }
     }
 
-    private let buffer: ErrorOnlyBuffer
+    private let store: BackupStore
     private let clock: DeliveryClock
     private let backgroundTasks: BackgroundTaskRunning
     private let isOnline: () -> Bool
@@ -51,13 +51,13 @@ final class ErrorOnlyDrain {
     private var holdUntil: Date?
     private var stopped = false
 
-    init(buffer: ErrorOnlyBuffer,
+    init(store: BackupStore,
          clock: DeliveryClock = SystemDeliveryClock(),
          backgroundTasks: BackgroundTaskRunning = ApplicationBackgroundTaskRunner(),
          isOnline: @escaping () -> Bool,
          upload: @escaping ([[String: Any]]) -> SpanUploadResult,
          cancelUpload: @escaping () -> Void = {}) {
-        self.buffer = buffer
+        self.store = store
         self.clock = clock
         self.backgroundTasks = backgroundTasks
         self.isOnline = isOnline
@@ -65,7 +65,7 @@ final class ErrorOnlyDrain {
         self.cancelUpload = cancelUpload
     }
 
-    /// Queues `sessionIds` for draining, after any already queued. Does not block.
+    /// Queues `sessionIds` for sending, after any already queued. Does not block.
     func start(_ sessionIds: [String]) {
         guard !sessionIds.isEmpty else { return }
         enqueue {
@@ -77,9 +77,9 @@ final class ErrorOnlyDrain {
         }
     }
 
-    /// Ends the drain for this SDK instance. A request in flight is let finish and recorded: it may
+    /// Ends sending for this SDK instance. A request in flight is let finish and recorded: it may
     /// already have reached the endpoint, and cancelled it would be sent again by a later instance.
-    /// What is left stays on disk for a later launch. `then` runs once the drain has stopped.
+    /// What is left stays on disk for a later launch. `then` runs once sending has stopped.
     func stop(then: @escaping () -> Void = {}) {
         enqueue {
             self.stopped = true
@@ -100,7 +100,7 @@ final class ErrorOnlyDrain {
         }
     }
 
-    /// Test hook: returns once nothing is left on the drain's queue. A request scheduled for later
+    /// Test hook: returns once nothing is left on the sender's queue. A request scheduled for later
     /// on the clock does not hold it up.
     func waitUntilSettled() {
         queuedWork.wait()
@@ -129,13 +129,13 @@ final class ErrorOnlyDrain {
 
     private func send(_ pass: Pass) {
         guard self.pass === pass else { return }
-        guard let metadata = buffer.metadata(of: pass.sessionId) else {
+        guard let metadata = store.metadata(of: pass.sessionId) else {
             finish(pass)
             return
         }
         if metadata.isExpired(at: clock.now()) {
-            Log.w("[ErrorOnlyDrain] giving up on the held events of session \(pass.sessionId)")
-            buffer.remove(pass.sessionId)
+            Log.w("[BackupSender] giving up on the held events of session \(pass.sessionId)")
+            store.remove(pass.sessionId)
             finish(pass)
             return
         }
@@ -150,12 +150,12 @@ final class ErrorOnlyDrain {
         }
         // A cursor the disk does not record yet: a restart would send a request again. Retried on
         // the failure slots, without counting.
-        guard buffer.maySend(of: pass.sessionId) else {
+        guard store.maySend(of: pass.sessionId) else {
             pass.anchor = pass.anchor ?? now
             retry(pass, after: now)
             return
         }
-        guard let chunk = buffer.nextChunk(of: pass.sessionId,
+        guard let chunk = store.nextChunk(of: pass.sessionId,
                                            maxEvents: Self.maxEventsPerRequest,
                                            maxBytes: Self.maxBytesPerRequest) else {
             finish(pass)
@@ -166,20 +166,20 @@ final class ErrorOnlyDrain {
         answered(result, for: chunk, sentAt: now, in: pass)
     }
 
-    private func answered(_ result: SpanUploadResult, for chunk: ErrorOnlyBuffer.Chunk, sentAt: Date, in pass: Pass) {
+    private func answered(_ result: SpanUploadResult, for chunk: BackupStore.Chunk, sentAt: Date, in pass: Pass) {
         let answeredAt = clock.now()
         if let retryAfter = result.retryAfter {
             holdUntil = max(holdUntil ?? .distantPast, answeredAt.addingTimeInterval(retryAfter))
         }
         switch result.disposition {
         case .delivered, .permanentReject:
-            buffer.commit(chunk)
+            store.commit(chunk)
             pass.anchor = nil
             wait(pass, until: max(answeredAt.addingTimeInterval(Self.gapBetweenRequests), holdUntil ?? .distantPast),
                  bounded: false)
         case .retryable:
             if result.countsAsFailedUpload {
-                buffer.countFailedUpload(of: pass.sessionId)
+                store.countFailedUpload(of: pass.sessionId)
             }
             pass.anchor = pass.anchor ?? sentAt
             retry(pass, after: answeredAt)
@@ -211,13 +211,13 @@ final class ErrorOnlyDrain {
         }
     }
 
-    /// The session's buffer is done with; the next session goes.
+    /// The session is done with; the next session goes.
     private func finish(_ pass: Pass) {
         end(pass)
         runNext()
     }
 
-    /// Ends the pass and leaves what is left of the buffer on disk.
+    /// Ends the pass and leaves what is left of the session on disk.
     private func end(_ pass: Pass) {
         guard self.pass === pass else { return }
         self.pass = nil

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release-mechanics commits (version bumps, podspec/script tweaks, README edits) are
 omitted; the focus here is user-facing behavior changes.
 
+## [2.29.1] - 2026-12-31
+
+### Changed
+- Internal changes only. Nothing changes for apps that use the SDK.
+
 ## [2.29.0] - 2026-12-28
 
 ### Added

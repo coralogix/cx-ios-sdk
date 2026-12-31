@@ -6,7 +6,7 @@
 import Foundation
 import CoralogixInternal
 
-/// The drain is built in the exporter's `init`, before `self` can be captured.
+/// The backup manager is built in the exporter's `init`, before `self` can be captured.
 final class WeakExporter {
     weak var exporter: CoralogixExporter?
 }
@@ -14,7 +14,7 @@ final class WeakExporter {
 /// Sessions held until an error (`SessionMode.errorOnly`): every final event — after URL masking and every `beforeSend`,
 /// native and hybrid — of such a session is held in `errorOnlyBuffer`, unless its category is in
 /// `instrumentationsToSend`. The first event with error severity triggers the session: it is held
-/// last, and what was held is drained, error included, in paced requests (`ErrorOnlyDrain`);
+/// last, and what was held is drained, error included, in paced requests (`BackupManager`);
 /// everything after it is sent as it happens.
 extension CoralogixExporter {
 
@@ -272,7 +272,7 @@ extension CoralogixExporter {
     /// freed from a crash that `beforeSend` dropped or demoted never had its error: what it holds
     /// stays held, under the usual rules.
     func startErrorOnlyDrains(_ sessionIds: [String]) {
-        errorOnlyDrain.start(drainableSessions(sessionIds).filter(errorOnlyBuffer.isTriggered))
+        backup.send(drainableSessions(sessionIds).filter(errorOnlyBuffer.isTriggered))
     }
 
     /// Called once the stored-crash pass of this launch is over.
@@ -286,7 +286,7 @@ extension CoralogixExporter {
     /// has stopped.
     func shutdownErrorOnly() {
         errorOnlyBuffer.discardAllUntriggered()
-        errorOnlyDrain.stop { [errorOnlyBuffer] in errorOnlyBuffer.relinquish() }
+        backup.shutDown()
     }
 
     /// One request of held events, through the stored-crash request settings: a slow network
